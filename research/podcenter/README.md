@@ -18,6 +18,7 @@ PodCenter is a paid Mac app for managing classic iPods without iTunes or Finder.
 | [features.md](features.md) | Everything it does, grouped by area |
 | [ui-walkthrough.md](ui-walkthrough.md) | Screenshots and videos of the running app, in order |
 | [tech-notes.md](tech-notes.md) | How it's built: libraries, iPod handling, data on disk |
+| [changelog.md](changelog.md) | Its whole release history in brief, and the pitfalls it hit that we should avoid |
 | [screenshots/](screenshots/) | 16 captures of the app, taken with a real iPod Classic connected |
 | [videos/](videos/) | Three short walkthroughs made from the screenshots |
 
@@ -54,4 +55,4 @@ PodCenter is a paid Mac app for managing classic iPods without iTunes or Finder.
 
 - The app bundle at `/Applications/PodCenter.app`: `Info.plist`, the 17 help guides in `Contents/Resources/*.md`, frameworks and strings in the binary.
 - The running app, explored on 29 Nov 2026 with an iPod Classic 6th generation connected. Nothing was synced or changed on the iPod.
-- [Website](https://podcenter.app) and [release notes feed](https://updates.podcenter.app/appcast.xml), read 29 Nov 2026.
+- [Website](https://podcenter.app), read 29 Nov 2026, and the [release notes feed](https://updates.podcenter.app/appcast.xml), all 118 entries read 30 Nov 2026.
