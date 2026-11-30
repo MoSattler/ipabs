@@ -1,14 +1,16 @@
 import Foundation
 
-/// Runs a plan: gets every file ready (downloads, conversions, merged books), then changes
-/// the iPod's database in one write. A sync is finished only once everything is on the
-/// iPod, not just handed to the OS, which can be minutes ahead of a slow iPod.
+/// Runs a plan, one item at a time: each is downloaded or converted, copied onto the iPod,
+/// and its download and conversion deleted, so this computer only ever holds about one item.
+/// The iPod's database is saved every so often and at the end, so an interrupted sync keeps
+/// what it copied. A sync is finished only once everything is on the iPod, not just handed
+/// to the OS, which can be minutes ahead of a slow iPod.
 @MainActor
 enum Syncer {
 	enum Stage: Sendable {
-		/// Downloading and converting, before anything is copied.
-		case preparing
-		case copying
+		case downloading(String)
+		case converting(String)
+		case copying(String)
 		/// The database and ipabs's record, flushed to the iPod.
 		case writing
 	}
@@ -20,6 +22,12 @@ enum Syncer {
 		/// Where covers are kept; nil for an iPod that can't show them.
 		var artDir: URL?
 		var sources: [SourceName: any Source]
+		/// Where downloads and conversions go while they're copied.
+		var cacheDir: URL
+		/// Save the database after this many tracks, or this long, whichever comes first.
+		var saveEvery = 25
+		var saveAfter: TimeInterval = 300
+		/// The stage, how many items are done, and how many there are.
 		var progress: @Sendable (Stage, Int, Int) -> Void
 	}
 
@@ -32,104 +40,171 @@ enum Syncer {
 		var full = false
 	}
 
-	private struct Prepared {
-		var addition: IpodAddition
-		var key: String
-		var kind: Kind
-		/// For a book whose source keeps your place: where both sides stand once it's on the iPod.
-		var agreed: Spot?
-	}
+	/// Room this computer keeps free beyond the one item a sync holds at a time.
+	static let spareBytes: Int64 = 500_000_000
 
 	static func run(_ plan: Plan, _ context: Context) async throws -> Outcome {
-		var prepared: [Prepared] = []
 		var outcome = Outcome(record: context.record)
-		for (index, add) in plan.adds.enumerated() {
-			context.progress(.preparing, index, plan.adds.count)
-			do {
-				var agreed: Spot?
-				if case .audiobook(let book) = add.item, let spot = book.spot, !spot.finished {
-					agreed = Spot(positionMs: add.startAt?.positionMs ?? 0, finished: false)
-				}
-				prepared.append(Prepared(addition: try await prepare(add, context), key: add.item.key, kind: add.item.kind, agreed: agreed))
-			} catch {
-				outcome.failures.append("\(add.item.title): \(error.localizedDescription)")
-			}
-		}
+		let mountpoint = context.ipod.mountpoint
+		let total = plan.adds.count
 
-		let incoming = prepared.map {
-			Space.Incoming(bytes: FileManager.default.stat($0.addition.file)?.size ?? 0, album: $0.addition.album, cover: $0.addition.artwork)
+		// Room, before anything is downloaded. On the iPod, from what the plan expects each item
+		// to take, with a cover for each album, book or show...
+		let incoming = plan.adds.map {
+			Space.Incoming(bytes: $0.bytes, album: collection($0.item), cover: context.artDir == nil ? nil : collection($0.item))
 		}
 		let shortfall = Space.shortfall(context.ipod, incoming, removed: plan.removes.map(\.track.size))
-		if shortfall > 0 { throw UserError("It doesn't fit on the iPod: it's \(formatBytes(shortfall)) too much.") }
-		// Copying stops while this much is still free, for saving the database.
+		if shortfall > 0 { throw UserError("It doesn't fit on the iPod: it's about \(formatBytes(shortfall)) too much.") }
+		// ...and on this computer, which holds one item at a time: its download and its conversion.
+		if let largest = plan.adds.map({ sourceBytes($0.item) + $0.bytes }).max() {
+			try? FileManager.default.createDirectory(at: context.cacheDir, withIntermediateDirectories: true)
+			let needed = largest + spareBytes
+			if let free = freeBytes(context.cacheDir), free < needed {
+				throw UserError("This computer needs \(formatBytes(needed)) free to sync this, and has \(formatBytes(free)).")
+			}
+		}
+		// Copying stops while this much is still free on the iPod, for saving the database.
 		let reserve = Space.saveBytes(context.ipod, incoming)
 
+		let session = try await IpodQueue.run { try IpodSession(at: mountpoint) }
 		var record = context.record
-		let mountpoint = context.ipod.mountpoint
-		if !prepared.isEmpty || !plan.removes.isEmpty || !plan.updates.isEmpty || !plan.playlists.isEmpty || !plan.removePlaylists.isEmpty {
-			var changes = IpodChanges()
-			changes.adds = prepared.map(\.addition)
-			changes.removes = plan.removes.map(\.dbid)
-			changes.updates = plan.updates.map { IpodUpdate(dbid: $0.dbid, bookmarkMs: $0.bookmarkMs, played: $0.played) }
-			// A playlist's tracks copied in this sync are named by their place in `adds`; one that failed is left out.
-			let added = Dictionary(prepared.enumerated().map { ($1.key, $0) }, uniquingKeysWith: { first, _ in first })
-			changes.playlists = plan.playlists.map { playlist in
-				IpodPlaylistChange(name: playlist.name, members: playlist.members.compactMap { member in
-					if let dbid = member.dbid { return .existing(dbid) }
-					return added[member.key].map { .added($0) }
-				})
-			}
-			changes.removePlaylists = plan.removePlaylists
-			let progress = context.progress
-			let result = try await IpodQueue.run { [changes] in
-				try Ipod.apply(changes, at: mountpoint, reserveBytes: reserve) { done, total, _ in progress(done < total ? .copying : .writing, done, total) }
-			}
+		/// Library key → dbid, for the tracks copied in this sync, so playlists can name them.
+		var copied: [String: String] = [:]
 
-			let now = Date().timeIntervalSince1970 * 1000
-			for (index, dbid) in result.added {
-				let item = prepared[index]
-				record.items[dbid] = DeviceRecord.Item(key: item.key, title: item.addition.title, addedAt: now)
-				if let agreed = item.agreed { record.listening[dbid] = agreed }
-				outcome.added[item.kind, default: 0] += 1
-			}
-			for dbid in result.removed {
+		/// Saves the database, then the record, so the iPod holds what's done so far.
+		func save() async throws {
+			let saved = try await IpodQueue.run { try session.save() }
+			for dbid in saved.takenOut {
+				guard let item = record.items[dbid] else { continue }
 				record.items[dbid] = nil
 				record.listening[dbid] = nil
-				record.plays[dbid] = nil
+				copied = copied.filter { $0.value != dbid }
+				if let kind = kindOfKey(item.key) { outcome.added[kind, default: 1] -= 1 }
+				if !saved.noRoom { outcome.failures.append("\(item.title): \(saved.message ?? "")") }
 			}
-			let updated = Set(result.updated)
-			for update in plan.updates where updated.contains(update.dbid) { record.listening[update.dbid] = update.agreed }
-			for name in result.removedPlaylists { record.playlists[name] = nil }
-			for name in result.playlists {
-				if let playlist = plan.playlists.first(where: { $0.name == name }) { record.playlists[name] = playlist.key }
+			if saved.noRoom { outcome.full = true }
+			try await IpodQueue.run { [record] in
+				try record.write(mountpoint)
+				try Ipod.flush(mountpoint)
 			}
-			outcome.removed = result.removed.count
-			outcome.failures += result.failed.map { "\($0.title): \($0.message)" }
-			outcome.full = result.full
 		}
 
-		// Like the database, the record has to be on the iPod, not just in the computer's memory.
-		context.progress(.writing, 0, 0)
-		try await IpodQueue.run { [record] in
-			try record.write(mountpoint)
-			try Ipod.flush(mountpoint)
+		// What comes off first, so its room is free for what comes in.
+		let removals = plan.removes
+		let removed = try await IpodQueue.run {
+			removals.map { (remove: $0, problem: session.remove($0.dbid)) }
 		}
+		for (remove, problem) in removed {
+			if let problem {
+				outcome.failures.append("\(remove.track.title ?? "A track"): \(problem)")
+			} else {
+				record.items[remove.dbid] = nil
+				record.listening[remove.dbid] = nil
+				record.plays[remove.dbid] = nil
+				outcome.removed += 1
+			}
+		}
+		let updates = plan.updates
+		let updated = try await IpodQueue.run {
+			updates.filter { session.update(IpodUpdate(dbid: $0.dbid, bookmarkMs: $0.bookmarkMs, played: $0.played)) }
+		}
+		for update in updated { record.listening[update.dbid] = update.agreed }
+		// The removed tracks' files are gone: the database stops naming them before anything else happens.
+		if outcome.removed > 0 { try await save() }
+
+		var unsaved = 0
+		var lastSave = Date()
+		for (index, add) in plan.adds.enumerated() {
+			let title = add.item.title
+			do {
+				let prepared = try await prepare(add, context, index, total)
+				context.progress(.copying(title), index, total)
+				let copy = try await IpodQueue.run { session.add(prepared.addition, keepingFree: reserve) }
+				// The download and the conversion were only needed to copy it.
+				for file in prepared.temporary { try? FileManager.default.removeItem(atPath: file) }
+				if let source = context.sources[add.item.source] { await source.discard(add.item) }
+				switch copy {
+				case .added(let dbid):
+					record.items[dbid] = DeviceRecord.Item(key: add.item.key, title: prepared.addition.title, addedAt: Date().timeIntervalSince1970 * 1000)
+					// A book whose source keeps your place: where both sides stand once it's on the iPod.
+					if case .audiobook(let book) = add.item, let spot = book.spot, !spot.finished {
+						record.listening[dbid] = Spot(positionMs: add.startAt?.positionMs ?? 0, finished: false)
+					}
+					copied[add.item.key] = dbid
+					outcome.added[add.item.kind, default: 0] += 1
+					unsaved += 1
+				case .failed(let message):
+					outcome.failures.append("\(title): \(message)")
+				case .full:
+					outcome.full = true
+				}
+			} catch {
+				outcome.failures.append("\(title): \(error.localizedDescription)")
+			}
+			if outcome.full { break }
+			if unsaved >= context.saveEvery || (unsaved > 0 && Date().timeIntervalSince(lastSave) >= context.saveAfter) {
+				try await save()
+				unsaved = 0
+				lastSave = Date()
+			}
+		}
+
+		context.progress(.writing, total, total)
+		// Picked playlists, with the tracks of theirs the iPod has now.
+		let playlists = plan.playlists.map { playlist in
+			(name: playlist.name, key: playlist.key, dbids: playlist.members.compactMap { $0.dbid ?? copied[$0.key] })
+		}
+		let removePlaylists = plan.removePlaylists
+		let removedPlaylists = try await IpodQueue.run {
+			for playlist in playlists { session.setPlaylist(playlist.name, to: playlist.dbids) }
+			return removePlaylists.filter { session.removePlaylist($0) }
+		}
+		for name in removedPlaylists { record.playlists[name] = nil }
+		for playlist in playlists { record.playlists[playlist.name] = playlist.key }
+		try await save()
 		outcome.record = record
 		return outcome
 	}
 
+	/// What a cover belongs to: an album, a book or a show.
+	private static func collection(_ item: SourceItem) -> String {
+		switch item {
+		case .music(let track): track.albumID
+		case .audiobook(let book): book.key
+		case .podcast(let show, _): show.id
+		}
+	}
+
+	/// How big the item's own files are, downloaded.
+	private static func sourceBytes(_ item: SourceItem) -> Int64 {
+		switch item {
+		case .music(let track): track.size
+		case .audiobook(let book): book.sizeBytes
+		case .podcast(_, let episode): episode.sizeBytes
+		}
+	}
+
+	private static func freeBytes(_ url: URL) -> Int64? {
+		(try? FileManager.default.attributesOfFileSystem(forPath: url.path))?[.systemFreeSize].flatMap { ($0 as? NSNumber)?.int64Value }
+	}
+
 	/// Gets one item's file ready to copy: has its source deliver it, then converts or merges it.
-	private static func prepare(_ add: Plan.Add, _ context: Context) async throws -> IpodAddition {
+	/// `temporary`: files made for it, deleted once it's on the iPod.
+	private static func prepare(_ add: Plan.Add, _ context: Context, _ index: Int, _ total: Int) async throws -> (addition: IpodAddition, temporary: [String]) {
 		guard let source = context.sources[add.item.source] else { throw UserError("Its source isn't connected.") }
+		let title = add.item.title
+		if add.item.source == .navidrome || add.item.source == .audiobookshelf { context.progress(.downloading(title), index, total) }
 		let files = try await source.files(for: add.item)
 		guard let first = files.first else { throw UserError("It has no audio.") }
 		// A cover is a nice extra: an item without one still goes on the iPod.
 		var artwork: String?
 		if let dir = context.artDir { artwork = await source.artwork(for: add.item, in: dir) }
 		func converter() throws -> Converter {
+			context.progress(.converting(title), index, total)
 			guard let converter = context.converter else { throw UserError("It needs converting, and ffmpeg isn't installed.") }
 			return converter
 		}
+		var temporary: [String] = []
 
 		switch add.item {
 		case .music(let track):
@@ -138,6 +213,7 @@ enum Syncer {
 			var sampleRate = track.audio.sampleRate
 			if case .convert(let to, let rate, let downmix, _) = add.decision {
 				file = try await converter().convert(first, signature: "\(track.size):\(track.modified)", codec: to, sampleRate: rate, downmix: downmix, spoken: false, channels: track.audio.channels)
+				temporary.append(file)
 				codec = to.rawValue
 				sampleRate = rate ?? sampleRate
 			}
@@ -158,7 +234,7 @@ enum Syncer {
 			addition.year = track.year ?? 0
 			addition.compilation = track.compilation
 			addition.artwork = artwork
-			return addition
+			return (addition, temporary)
 
 		case .audiobook(let book):
 			var file = first
@@ -168,11 +244,13 @@ enum Syncer {
 			if add.merge {
 				let merged = try await converter().mergeBook(files, title: book.title, author: book.author, signature: book.signature, channels: book.audio.channels, fileTitles: book.fileTitles, known: book.chapters)
 				file = merged.path
+				temporary.append(file)
 				codec = "aac"
 				chapters = merged.chapters
 				if merged.durationMs > 0 { durationMs = merged.durationMs }
 			} else if case .convert(let to, let rate, let downmix, _) = add.decision {
 				file = try await converter().convert(first, signature: book.signature, codec: to, sampleRate: rate, downmix: downmix, spoken: true, channels: book.audio.channels)
+				temporary.append(file)
 				codec = to.rawValue
 			}
 			let size = FileManager.default.stat(file)?.size ?? book.sizeBytes
@@ -184,7 +262,7 @@ enum Syncer {
 			addition.chapters = chapters
 			addition.bookmarkMs = add.startAt?.positionMs ?? 0
 			addition.artwork = artwork
-			return addition
+			return (addition, temporary)
 
 		case .podcast(let show, let episode):
 			let size = FileManager.default.stat(first)?.size ?? episode.sizeBytes
@@ -203,7 +281,7 @@ enum Syncer {
 			addition.played = episode.played
 			addition.bookmarkMs = episode.positionMs
 			addition.artwork = artwork
-			return addition
+			return (addition, temporary)
 		}
 	}
 

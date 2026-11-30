@@ -208,145 +208,62 @@ public enum Ipod {
 	/// fails anyway, what was copied comes out again and the rest is saved, so no copied file
 	/// is left on the iPod outside its database.
 	public static func apply(_ changes: IpodChanges, at mountpoint: String, reserveBytes: Int64 = 0, progress: (Int, Int, String?) -> Void) throws -> IpodResult {
-		let device = openDevice(mountpoint)
-		let blocker = writeBlocker(device, mountpoint: mountpoint)
-		let supportsArtwork = itdb_device_supports_artwork(device) != 0
-		itdb_device_free(device)
-		if let blocker { throw UserError(blocker) }
-
-		let db = try parse(mountpoint)
-		defer { itdb_free(db) }
+		let session = try IpodSession(at: mountpoint)
 		var result = IpodResult()
 		let total = changes.removes.count + changes.updates.count + changes.adds.count
 		var done = 0
 
 		// Removals first, so their space is free for what comes in.
 		for dbid in changes.removes {
-			defer { done += 1 }
-			guard let track = track(db, dbid) else {
-				result.failed.append((dbid, "This track isn't on the iPod any more."))
-				continue
-			}
-			progress(done, total, string(track.pointee.title))
-			let file = takeString(itdb_filename_on_ipod(track))
-			detach(db, track)
-			if let file, insideMusicDir(mountpoint, file) { unlink(file) }
-			result.removed.append(dbid)
+			progress(done, total, nil)
+			done += 1
+			if let problem = session.remove(dbid) { result.failed.append((dbid, problem)) } else { result.removed.append(dbid) }
 		}
-
 		for update in changes.updates {
-			defer { done += 1 }
-			guard let track = track(db, update.dbid) else {
-				result.failed.append((update.dbid, "This track isn't on the iPod any more."))
-				continue
-			}
-			if let bookmark = update.bookmarkMs { track.pointee.bookmark_time = UInt32(clamping: bookmark) }
-			if let played = update.played {
-				track.pointee.mark_unplayed = played ? 0x01 : 0x02
-				// A play count also reads as played, so an episode marked unplayed loses it.
-				if !played { track.pointee.playcount = 0 }
-			}
-			result.updated.append(update.dbid)
+			done += 1
+			if session.update(update) { result.updated.append(update.dbid) } else { result.failed.append((update.dbid, "This track isn't on the iPod any more.")) }
 		}
-
-		var added: [Int: UnsafeMutablePointer<Itdb_Track>] = [:]
+		var added: [Int: String] = [:]
 		for (index, addition) in changes.adds.enumerated() {
-			defer { done += 1 }
 			progress(done, total, addition.title)
-			guard let size = FileManager.default.stat(addition.file)?.size else {
-				result.failed.append((addition.title, "The file to copy is missing."))
-				continue
+			done += 1
+			switch session.add(addition, keepingFree: reserveBytes) {
+			case .added(let dbid):
+				result.added.append((index, dbid))
+				added[index] = dbid
+			case .failed(let message):
+				result.failed.append((addition.title, message))
+			case .full:
+				result.full = true
 			}
 			// What's copied stays; the rest doesn't fit.
-			if !leavesRoom(mountpoint, size, reserveBytes) {
-				result.full = true
-				break
-			}
-			let track = newTrack(addition)
-			track.pointee.size = UInt32(clamping: size)
-			itdb_track_add(db, track, -1)
-			itdb_playlist_add_track(itdb_playlist_mpl(db), track, -1)
-			if addition.kind == .podcast { itdb_playlist_add_track(podcastsPlaylist(db), track, -1) }
-			if let artwork = addition.artwork, supportsArtwork { itdb_track_set_thumbnails(track, artwork) }
-
-			var error: UnsafeMutablePointer<GError>?
-			var copied = itdb_cp_track_to_ipod(track, addition.file, &error) != 0
-			let path = copied ? takeString(itdb_filename_on_ipod(track)) : nil
-			var message = error.map { string($0.pointee.message) ?? "Copying failed." } ?? "Copying failed."
-			let full = error.map(isNoSpace) ?? false
-			if let error { g_error_free(error) }
-			// The next file starts once this one is on the iPod, so progress keeps pace with the iPod.
-			if let path, case let status = cgpod_flush_file(path), status != 0 {
-				copied = false
-				message = "It didn't finish writing to the iPod: \(String(cString: strerror(status)))"
-			}
-			if copied, let path {
-				_ = path
-				result.added.append((index, dbidString(track.pointee.dbid)))
-				added[index] = track
-			} else {
-				result.failed.append((addition.title, message))
-				detach(db, track)
-				// A copy the iPod didn't take only uses up space.
-				if let path, insideMusicDir(mountpoint, path) { unlink(path) }
-				if full {
-					result.full = true
-					break
-				}
-			}
+			if result.full { break }
 		}
-
 		for change in changes.playlists where !change.name.isEmpty {
-			let playlist = ensurePlaylist(db, change.name)
-			while let first = playlist.pointee.members, let data = first.pointee.data {
-				itdb_playlist_remove_track(playlist, data.assumingMemoryBound(to: Itdb_Track.self))
-			}
-			for member in change.members {
-				let track: UnsafeMutablePointer<Itdb_Track>?
+			session.setPlaylist(change.name, to: change.members.compactMap { member in
 				switch member {
-				case .existing(let dbid): track = self.track(db, dbid)
-				case .added(let index): track = added[index]
+				case .existing(let dbid): dbid
+				case .added(let index): added[index]
 				}
-				if let track, itdb_playlist_contains_track(playlist, track) == 0 { itdb_playlist_add_track(playlist, track, -1) }
-			}
+			})
 			result.playlists.append(change.name)
 		}
-
-		for name in changes.removePlaylists {
-			guard let playlist = findPlaylist(db, name) else { continue }
-			itdb_playlist_remove(playlist)
-			result.removedPlaylists.append(name)
-		}
+		for name in changes.removePlaylists where session.removePlaylist(name) { result.removedPlaylists.append(name) }
 
 		progress(total, total, nil)
-		let artworkBefore = artworkSizes(mountpoint)
-		do {
-			try save(db, mountpoint)
-		} catch let failure as SaveFailure where !failure.written {
-			// The database on the iPod is as it was, so the files copied for it would only take
-			// up room there. Take them out and save the rest: the removed tracks' files are gone.
-			for (index, track) in added {
-				let path = takeString(itdb_filename_on_ipod(track))
-				detach(db, track)
-				if let path, insideMusicDir(mountpoint, path) { unlink(path) }
-				if !failure.noRoom { result.failed.append((changes.adds[index].title, failure.message)) }
+		let saved = try session.save()
+		if !saved.takenOut.isEmpty {
+			let takenOut = Set(saved.takenOut)
+			if !saved.noRoom {
+				for (index, dbid) in result.added where takenOut.contains(dbid) { result.failed.append((changes.adds[index].title, saved.message ?? "")) }
 			}
-			if failure.noRoom { result.full = true }
-			restoreArtwork(mountpoint, before: artworkBefore)
-			if added.isEmpty { throw UserError(failure.message) }
-			result.added = []
-			do {
-				try save(db, mountpoint)
-			} catch {
-				throw UserError(failure.message)
-			}
-		} catch let failure as SaveFailure {
-			throw UserError(failure.message)
+			result.added.removeAll { takenOut.contains($0.dbid) }
+			if saved.noRoom { result.full = true }
 		}
 		return result
 	}
 
-	private struct SaveFailure: Error {
+	fileprivate struct SaveFailure: Error {
 		var message: String
 		/// The database was written, and only waiting for the iPod to take it failed.
 		var written: Bool
@@ -354,7 +271,7 @@ public enum Ipod {
 	}
 
 	/// Writes the database, flushing the iPod before and after, so it's on the iPod once this returns.
-	private static func save(_ db: UnsafeMutablePointer<Itdb_iTunesDB>, _ mountpoint: String) throws {
+	fileprivate static func save(_ db: UnsafeMutablePointer<Itdb_iTunesDB>, _ mountpoint: String) throws {
 		func flushFailure(_ status: Int32, written: Bool) -> SaveFailure {
 			SaveFailure(message: "Couldn't finish writing to the iPod: \(String(cString: strerror(status)))", written: written, noRoom: status == ENOSPC)
 		}
@@ -371,12 +288,12 @@ public enum Ipod {
 		if status != 0 { throw flushFailure(status, written: true) }
 	}
 
-	private static func isNoSpace(_ error: UnsafeMutablePointer<GError>) -> Bool {
+	fileprivate static func isNoSpace(_ error: UnsafeMutablePointer<GError>) -> Bool {
 		error.pointee.domain == g_file_error_quark() && error.pointee.code == G_FILE_ERROR_NOSPC.rawValue
 	}
 
 	/// Whether copying a file this size still leaves `reserve` bytes free on the iPod.
-	private static func leavesRoom(_ mountpoint: String, _ size: Int64, _ reserve: Int64) -> Bool {
+	fileprivate static func leavesRoom(_ mountpoint: String, _ size: Int64, _ reserve: Int64) -> Bool {
 		var disk = statvfs()
 		// Can't tell: the copy finds out.
 		guard statvfs(mountpoint, &disk) == 0, disk.f_frsize > 0 else { return true }
@@ -385,7 +302,7 @@ public enum Ipod {
 	}
 
 	/// The sizes of the cover art files (.ithmb), by path.
-	private static func artworkSizes(_ mountpoint: String) -> [String: Int64] {
+	fileprivate static func artworkSizes(_ mountpoint: String) -> [String: Int64] {
 		guard let dir = takeString(itdb_get_artwork_dir(mountpoint)),
 		      let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return [:] }
 		var sizes: [String: Int64] = [:]
@@ -399,7 +316,7 @@ public enum Ipod {
 	/// Sets the cover art files back to their sizes before a save that failed: it left the
 	/// covers it was writing in them, the last one cut short. libgpod only tidies a file that
 	/// holds a whole number of covers, so it would never tidy those files again.
-	private static func restoreArtwork(_ mountpoint: String, before: [String: Int64]) {
+	fileprivate static func restoreArtwork(_ mountpoint: String, before: [String: Int64]) {
 		for (path, size) in artworkSizes(mountpoint) {
 			if let was = before[path] {
 				if was != size { truncate(path, off_t(was)) }
@@ -427,14 +344,14 @@ public enum Ipod {
 
 	// MARK: - libgpod details
 
-	private static func openDevice(_ mountpoint: String) -> OpaquePointer {
+	fileprivate static func openDevice(_ mountpoint: String) -> OpaquePointer {
 		let device = itdb_device_new()!
 		itdb_device_set_mountpoint(device, mountpoint)
 		itdb_device_read_sysinfo(device)
 		return device
 	}
 
-	private static func parse(_ mountpoint: String) throws -> UnsafeMutablePointer<Itdb_iTunesDB> {
+	fileprivate static func parse(_ mountpoint: String) throws -> UnsafeMutablePointer<Itdb_iTunesDB> {
 		var error: UnsafeMutablePointer<GError>?
 		guard let db = itdb_parse(mountpoint, &error) else {
 			let message = error.map { string($0.pointee.message) ?? "unknown error" } ?? "unknown error"
@@ -444,9 +361,9 @@ public enum Ipod {
 		return db
 	}
 
-	private enum Signing { case none, hash58, hash72, unsupported }
+	fileprivate enum Signing { case none, hash58, hash72, unsupported }
 
-	private static func signing(_ generation: Itdb_IpodGeneration) -> Signing {
+	fileprivate static func signing(_ generation: Itdb_IpodGeneration) -> Signing {
 		switch generation {
 		case ITDB_IPOD_GENERATION_CLASSIC_1, ITDB_IPOD_GENERATION_CLASSIC_2, ITDB_IPOD_GENERATION_CLASSIC_3,
 		     ITDB_IPOD_GENERATION_NANO_3, ITDB_IPOD_GENERATION_NANO_4:
@@ -465,7 +382,7 @@ public enum Ipod {
 
 	/// Why this iPod's database can't be written, or nil when it can. Writing a database for a
 	/// model we can't identify, or without what its signature needs, leaves an iPod that shows no music.
-	private static func writeBlocker(_ device: OpaquePointer, mountpoint: String) -> String? {
+	fileprivate static func writeBlocker(_ device: OpaquePointer, mountpoint: String) -> String? {
 		guard let info = itdb_device_get_ipod_info(device), info.pointee.ipod_generation != ITDB_IPOD_GENERATION_UNKNOWN else {
 			return "This iPod's model couldn't be identified, so its database isn't written."
 		}
@@ -490,7 +407,7 @@ public enum Ipod {
 
 	/// What one cover takes on the iPod: libgpod writes it in each size the model shows, at 16
 	/// bits a pixel. The sizes are libgpod 0.8.3's own (itdb_device.c), which it doesn't make public.
-	private static func coverBytes(_ generation: Itdb_IpodGeneration) -> Int64 {
+	fileprivate static func coverBytes(_ generation: Itdb_IpodGeneration) -> Int64 {
 		switch generation {
 		case ITDB_IPOD_GENERATION_PHOTO:
 			2 * (56 * 56 + 140 * 140)
@@ -511,7 +428,7 @@ public enum Ipod {
 
 	/// Whether an album's tracks share one cover (libgpod's "sparse artwork"), or each keeps
 	/// a copy of its own, as on older models.
-	private static func sharesCovers(_ generation: Itdb_IpodGeneration) -> Bool {
+	fileprivate static func sharesCovers(_ generation: Itdb_IpodGeneration) -> Bool {
 		switch generation {
 		case ITDB_IPOD_GENERATION_NANO_3, ITDB_IPOD_GENERATION_NANO_4, ITDB_IPOD_GENERATION_NANO_5,
 		     ITDB_IPOD_GENERATION_CLASSIC_1, ITDB_IPOD_GENERATION_CLASSIC_2, ITDB_IPOD_GENERATION_CLASSIC_3:
@@ -522,18 +439,18 @@ public enum Ipod {
 	}
 
 	/// The database files a save writes anew, each beside the old one until it replaces it.
-	private static func databaseBytes(_ mountpoint: String) -> Int64 {
+	fileprivate static func databaseBytes(_ mountpoint: String) -> Int64 {
 		[itdb_get_itunesdb_path(mountpoint), itdb_get_itunescdb_path(mountpoint), itdb_get_artworkdb_path(mountpoint)]
 			.compactMap { takeString($0) }
 			.reduce(0) { $0 + (FileManager.default.stat($1)?.size ?? 0) }
 	}
 
-	private static func sysinfo(_ device: OpaquePointer, _ field: String) -> String? {
+	fileprivate static func sysinfo(_ device: OpaquePointer, _ field: String) -> String? {
 		guard let value = takeString(itdb_device_get_sysinfo(device, field)), !value.isEmpty else { return nil }
 		return value
 	}
 
-	private static func trackInfo(_ track: UnsafeMutablePointer<Itdb_Track>) -> IpodTrack {
+	fileprivate static func trackInfo(_ track: UnsafeMutablePointer<Itdb_Track>) -> IpodTrack {
 		let t = track.pointee
 		let media = t.mediatype
 		let kind: IpodTrack.Kind =
@@ -558,7 +475,7 @@ public enum Ipod {
 		)
 	}
 
-	private static func newTrack(_ a: IpodAddition) -> UnsafeMutablePointer<Itdb_Track> {
+	fileprivate static func newTrack(_ a: IpodAddition) -> UnsafeMutablePointer<Itdb_Track> {
 		let track = itdb_track_new()!
 		track.pointee.title = dup(a.title)
 		track.pointee.artist = dup(a.artist)
@@ -613,12 +530,12 @@ public enum Ipod {
 		return track
 	}
 
-	private static func track(_ db: UnsafeMutablePointer<Itdb_iTunesDB>, _ dbid: String) -> UnsafeMutablePointer<Itdb_Track>? {
+	fileprivate static func track(_ db: UnsafeMutablePointer<Itdb_iTunesDB>, _ dbid: String) -> UnsafeMutablePointer<Itdb_Track>? {
 		guard let value = UInt64(dbid, radix: 16) else { return nil }
 		return items(db.pointee.tracks, as: Itdb_Track.self).first { $0.pointee.dbid == value }
 	}
 
-	private static func podcastsPlaylist(_ db: UnsafeMutablePointer<Itdb_iTunesDB>) -> UnsafeMutablePointer<Itdb_Playlist> {
+	fileprivate static func podcastsPlaylist(_ db: UnsafeMutablePointer<Itdb_iTunesDB>) -> UnsafeMutablePointer<Itdb_Playlist> {
 		if let podcasts = itdb_playlist_podcasts(db) { return podcasts }
 		let podcasts = itdb_playlist_new("Podcasts", 0)!
 		itdb_playlist_set_podcasts(podcasts)
@@ -627,14 +544,14 @@ public enum Ipod {
 	}
 
 	/// A plain playlist by name: not the master playlist, the Podcasts one or a smart one.
-	private static func findPlaylist(_ db: UnsafeMutablePointer<Itdb_iTunesDB>, _ name: String) -> UnsafeMutablePointer<Itdb_Playlist>? {
+	fileprivate static func findPlaylist(_ db: UnsafeMutablePointer<Itdb_iTunesDB>, _ name: String) -> UnsafeMutablePointer<Itdb_Playlist>? {
 		items(db.pointee.playlists, as: Itdb_Playlist.self).first { playlist in
 			itdb_playlist_is_mpl(playlist) == 0 && itdb_playlist_is_podcasts(playlist) == 0 && playlist.pointee.is_spl == 0
 				&& string(playlist.pointee.name) == name
 		}
 	}
 
-	private static func ensurePlaylist(_ db: UnsafeMutablePointer<Itdb_iTunesDB>, _ name: String) -> UnsafeMutablePointer<Itdb_Playlist> {
+	fileprivate static func ensurePlaylist(_ db: UnsafeMutablePointer<Itdb_iTunesDB>, _ name: String) -> UnsafeMutablePointer<Itdb_Playlist> {
 		if let playlist = findPlaylist(db, name) { return playlist }
 		let playlist = itdb_playlist_new(name, 0)!
 		itdb_playlist_add(db, playlist, -1)
@@ -642,7 +559,7 @@ public enum Ipod {
 	}
 
 	/// Takes a track out of every playlist and the database, and frees it.
-	private static func detach(_ db: UnsafeMutablePointer<Itdb_iTunesDB>, _ track: UnsafeMutablePointer<Itdb_Track>) {
+	fileprivate static func detach(_ db: UnsafeMutablePointer<Itdb_iTunesDB>, _ track: UnsafeMutablePointer<Itdb_Track>) {
 		for playlist in items(db.pointee.playlists, as: Itdb_Playlist.self) {
 			while itdb_playlist_contains_track(playlist, track) != 0 { itdb_playlist_remove_track(playlist, track) }
 		}
@@ -650,7 +567,7 @@ public enum Ipod {
 	}
 
 	/// True when a path lies inside the iPod's music folder: the only place this app deletes files.
-	private static func insideMusicDir(_ mountpoint: String, _ path: String) -> Bool {
+	fileprivate static func insideMusicDir(_ mountpoint: String, _ path: String) -> Bool {
 		guard var music = takeString(itdb_get_music_dir(mountpoint)) else { return false }
 		if !music.hasSuffix("/") { music += "/" }
 		return path.hasPrefix(music) && !path.contains("..")
@@ -660,7 +577,7 @@ public enum Ipod {
 		String(format: "%016llx", dbid)
 	}
 
-	private static func items<T>(_ list: UnsafeMutablePointer<GList>?, as type: T.Type) -> [UnsafeMutablePointer<T>] {
+	fileprivate static func items<T>(_ list: UnsafeMutablePointer<GList>?, as type: T.Type) -> [UnsafeMutablePointer<T>] {
 		var result: [UnsafeMutablePointer<T>] = []
 		var node = list
 		while let current = node {
@@ -670,24 +587,168 @@ public enum Ipod {
 		return result
 	}
 
-	private static func string(_ pointer: UnsafePointer<CChar>?) -> String? {
+	fileprivate static func string(_ pointer: UnsafePointer<CChar>?) -> String? {
 		pointer.map { String(cString: $0) }
 	}
 
-	private static func string(_ pointer: UnsafeMutablePointer<CChar>?) -> String? {
+	fileprivate static func string(_ pointer: UnsafeMutablePointer<CChar>?) -> String? {
 		pointer.map { String(cString: $0) }
 	}
 
 	/// A string libgpod handed over to free.
-	private static func takeString(_ pointer: UnsafeMutablePointer<CChar>?) -> String? {
+	fileprivate static func takeString(_ pointer: UnsafeMutablePointer<CChar>?) -> String? {
 		guard let pointer else { return nil }
 		defer { g_free(pointer) }
 		return String(cString: pointer)
 	}
 
-	private static func dup(_ text: String?) -> UnsafeMutablePointer<CChar>? {
+	fileprivate static func dup(_ text: String?) -> UnsafeMutablePointer<CChar>? {
 		guard let text, !text.isEmpty else { return nil }
 		return g_strdup(text)
+	}
+}
+
+/// The iPod's database, open while a sync changes it: tracks come off, places move, and
+/// tracks are copied one at a time as they're ready. `save()` writes the database; a long
+/// sync saves now and then, so an interrupted one keeps what it copied. Every call runs on
+/// `IpodQueue`.
+public final class IpodSession: @unchecked Sendable {
+	public enum Copy: Sendable {
+		case added(dbid: String)
+		case failed(String)
+		/// No room left for it, past what saving the database needs.
+		case full
+	}
+
+	public struct Saved: Sendable {
+		/// Tracks copied since the last save that had to come out again, because the save failed.
+		public var takenOut: [String] = []
+		/// It failed for lack of room.
+		public var noRoom = false
+		public var message: String?
+	}
+
+	public let mountpoint: String
+	private let db: UnsafeMutablePointer<Itdb_iTunesDB>
+	private let supportsArtwork: Bool
+	/// Tracks copied since the last save: a save that fails takes them out again.
+	private var unsaved: [(dbid: String, track: UnsafeMutablePointer<Itdb_Track>)] = []
+
+	public init(at mountpoint: String) throws {
+		let device = Ipod.openDevice(mountpoint)
+		let blocker = Ipod.writeBlocker(device, mountpoint: mountpoint)
+		let artwork = itdb_device_supports_artwork(device) != 0
+		itdb_device_free(device)
+		if let blocker { throw UserError(blocker) }
+		self.mountpoint = mountpoint
+		supportsArtwork = artwork
+		db = try Ipod.parse(mountpoint)
+	}
+
+	deinit {
+		itdb_free(db)
+	}
+
+	/// Takes one of the iPod's tracks off, file and all. Nil, or why it couldn't.
+	public func remove(_ dbid: String) -> String? {
+		guard let track = Ipod.track(db, dbid) else { return "This track isn't on the iPod any more." }
+		let file = Ipod.takeString(itdb_filename_on_ipod(track))
+		Ipod.detach(db, track)
+		if let file, Ipod.insideMusicDir(mountpoint, file) { unlink(file) }
+		return nil
+	}
+
+	/// Moves where you are in a track, or marks an episode played. False when the track is gone.
+	public func update(_ update: IpodUpdate) -> Bool {
+		guard let track = Ipod.track(db, update.dbid) else { return false }
+		if let bookmark = update.bookmarkMs { track.pointee.bookmark_time = UInt32(clamping: bookmark) }
+		if let played = update.played {
+			track.pointee.mark_unplayed = played ? 0x01 : 0x02
+			// A play count also reads as played, so an episode marked unplayed loses it.
+			if !played { track.pointee.playcount = 0 }
+		}
+		return true
+	}
+
+	/// Copies a track onto the iPod, as long as `reserve` bytes stay free for saving the database.
+	public func add(_ addition: IpodAddition, keepingFree reserve: Int64) -> Copy {
+		guard let size = FileManager.default.stat(addition.file)?.size else { return .failed("The file to copy is missing.") }
+		if !Ipod.leavesRoom(mountpoint, size, reserve) { return .full }
+		let track = Ipod.newTrack(addition)
+		track.pointee.size = UInt32(clamping: size)
+		itdb_track_add(db, track, -1)
+		itdb_playlist_add_track(itdb_playlist_mpl(db), track, -1)
+		if addition.kind == .podcast { itdb_playlist_add_track(Ipod.podcastsPlaylist(db), track, -1) }
+		if let artwork = addition.artwork, supportsArtwork { itdb_track_set_thumbnails(track, artwork) }
+
+		var error: UnsafeMutablePointer<GError>?
+		var copied = itdb_cp_track_to_ipod(track, addition.file, &error) != 0
+		let path = copied ? Ipod.takeString(itdb_filename_on_ipod(track)) : nil
+		var message = error.map { Ipod.string($0.pointee.message) ?? "Copying failed." } ?? "Copying failed."
+		let noRoom = error.map(Ipod.isNoSpace) ?? false
+		if let error { g_error_free(error) }
+		// The next file starts once this one is on the iPod, so progress keeps pace with the iPod.
+		if let path, case let status = cgpod_flush_file(path), status != 0 {
+			copied = false
+			message = "It didn't finish writing to the iPod: \(String(cString: strerror(status)))"
+		}
+		if copied {
+			let dbid = Ipod.dbidString(track.pointee.dbid)
+			unsaved.append((dbid, track))
+			return .added(dbid: dbid)
+		}
+		Ipod.detach(db, track)
+		// A copy the iPod didn't take only uses up space.
+		if let path, Ipod.insideMusicDir(mountpoint, path) { unlink(path) }
+		return noRoom ? .full : .failed(message)
+	}
+
+	/// Sets a playlist to exactly these tracks, in order, making it if need be.
+	public func setPlaylist(_ name: String, to dbids: [String]) {
+		let playlist = Ipod.ensurePlaylist(db, name)
+		while let first = playlist.pointee.members, let data = first.pointee.data {
+			itdb_playlist_remove_track(playlist, data.assumingMemoryBound(to: Itdb_Track.self))
+		}
+		for dbid in dbids {
+			if let track = Ipod.track(db, dbid), itdb_playlist_contains_track(playlist, track) == 0 { itdb_playlist_add_track(playlist, track, -1) }
+		}
+	}
+
+	/// False when there's no such playlist.
+	public func removePlaylist(_ name: String) -> Bool {
+		guard let playlist = Ipod.findPlaylist(db, name) else { return false }
+		itdb_playlist_remove(playlist)
+		return true
+	}
+
+	/// Writes the database and waits until it's on the iPod. When that fails before anything
+	/// was written, the tracks copied since the last save come out again and the rest is saved.
+	/// Throws when even that fails.
+	public func save() throws -> Saved {
+		let artworkBefore = Ipod.artworkSizes(mountpoint)
+		do {
+			try Ipod.save(db, mountpoint)
+			unsaved = []
+			return Saved()
+		} catch let failure as Ipod.SaveFailure where !failure.written {
+			let takenOut = unsaved.map(\.dbid)
+			for (_, track) in unsaved {
+				let path = Ipod.takeString(itdb_filename_on_ipod(track))
+				Ipod.detach(db, track)
+				if let path, Ipod.insideMusicDir(mountpoint, path) { unlink(path) }
+			}
+			unsaved = []
+			Ipod.restoreArtwork(mountpoint, before: artworkBefore)
+			if takenOut.isEmpty { throw UserError(failure.message) }
+			do {
+				try Ipod.save(db, mountpoint)
+			} catch {
+				throw UserError(failure.message)
+			}
+			return Saved(takenOut: takenOut, noRoom: failure.noRoom, message: failure.message)
+		} catch let failure as Ipod.SaveFailure {
+			throw UserError(failure.message)
+		}
 	}
 }
 

@@ -246,10 +246,18 @@ public actor NavidromeSource: Source {
 		)
 	}
 
-	/// Downloads a song's original file once, into the cache.
+	private func download(_ track: Track) -> URL {
+		cacheDir.appendingPathComponent("songs/\(shortHash(track.path)).\(track.audio.container.isEmpty ? "audio" : track.audio.container)")
+	}
+
+	public func discard(_ item: SourceItem) async {
+		if case .music(let track) = item { try? FileManager.default.removeItem(at: download(track)) }
+	}
+
+	/// Downloads a song's original file into the cache, until it's on the iPod.
 	public func files(for item: SourceItem) async throws -> [String] {
 		guard case .music(let track) = item else { throw UserError("Navidrome brings music.") }
-		let path = cacheDir.appendingPathComponent("songs/\(shortHash(track.path)).\(track.audio.container.isEmpty ? "audio" : track.audio.container)")
+		let path = download(track)
 		if !FileManager.default.fileExists(atPath: path.path) {
 			try await client.download(track.path, to: path)
 			if Self.looksLikeError(path.path) {
