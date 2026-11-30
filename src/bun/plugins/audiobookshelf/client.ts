@@ -3,6 +3,7 @@
  * in seconds, timestamps in milliseconds, as Audiobookshelf sends them.
  */
 import { download, REQUEST_TIMEOUT_MS, USER_AGENT } from "../../download";
+import { serverAddress } from "../address";
 
 export type AbsAudioFile = {
 	index: number;
@@ -72,17 +73,6 @@ export type AbsProgress = {
 };
 
 const PAGE_SIZE = 200;
-
-/** "abs.example.com/" → "https://abs.example.com". */
-export function serverAddress(url: string): string {
-	let address = url.trim().replace(/\/+$/, "");
-	if (!/^https?:\/\//i.test(address)) address = `https://${address}`;
-	try {
-		return new URL(address).toString().replace(/\/+$/, "");
-	} catch {
-		throw new Error("That server address doesn't look right.");
-	}
-}
 
 export class AbsClient {
 	readonly address: string;
