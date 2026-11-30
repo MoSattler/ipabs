@@ -62,7 +62,9 @@ public struct SyncProgress: Equatable, Sendable {
 		case bytes(Int64, of: Int64)
 		case fraction(Double)
 	}
-	/// The item a stage is working on.
+	/// The stages this sync's items go through, each shown with its own count.
+	public var stages: [Doing] = [.copying]
+	/// The item a stage is working on, and how far it has got with it.
 	public struct Lane: Equatable, Sendable {
 		public var item: String
 		/// Which item, from 0.
@@ -495,7 +497,9 @@ public final class Engine {
 		if !plays.plays.isEmpty { steps.append(.plays) }
 		steps += [.copying, .writing]
 		if settings.ejectWhenDone { steps.append(.ejecting) }
-		activity = .syncing(SyncProgress(steps: steps, step: steps[0]))
+		var progress = SyncProgress(steps: steps, step: steps[0])
+		progress.stages = Syncer.stages(plan)
+		activity = .syncing(progress)
 		log.write("Syncing \(ipod.info.name): \(back.toSources.count) places and \(plays.plays.count) tracks' plays to send")
 		// A task of its own, so stopping it can cut a download or conversion short.
 		let task = Task { await run(ipod, back: back, plays: plays) }
@@ -576,7 +580,12 @@ public final class Engine {
 		if Task.isCancelled {
 			outcome.stopped = true
 		} else {
-			updateProgress { $0.step = .copying }
+			// The sources' answers can change the plan, and with it the stages its items go through.
+			let stages = Syncer.stages(plan)
+			updateProgress {
+				$0.step = .copying
+				$0.stages = stages
+			}
 			log.write("Plan: \(plan.adds.count) to add, \(plan.removes.count) to take off, \(plan.updates.count) places to move, \(plan.playlists.count + plan.removePlaylists.count) playlists to change")
 			for skipped in plan.skipped { log.write("Skipped: \(skipped)") }
 			do {

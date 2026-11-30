@@ -349,10 +349,15 @@ struct SyncingView: View {
 			VStack(spacing: 12) {
 				Card(inset: 4) {
 					ForEach(Array(progress.steps.enumerated()), id: \.offset) { index, step in
-						row(step, state: state(index))
+						// Copying is three stages at once, a row each: downloading, preparing, copying.
+						if step == .copying {
+							ForEach(progress.stages, id: \.self) { stage in stageRow(stage, state: state(index)) }
+						} else {
+							row(step, state: state(index))
+						}
 					}
 				}
-				// Writing to the iPod and ejecting it are left to finish.
+				// Finishing up and ejecting are left to finish.
 				if progress.step != .writing, progress.step != .ejecting {
 					Button(progress.stopping ? "Stopping…" : "Stop syncing", action: stop)
 						.buttonStyle(SecondaryButton(wide: true))
@@ -370,28 +375,64 @@ struct SyncingView: View {
 		return index < current ? .done : index == current ? .current : .waiting
 	}
 
-	@ViewBuilder
-	private func row(_ step: SyncProgress.Step, state: State) -> some View {
-		HStack(alignment: state == .current && step == .copying ? .top : .center, spacing: 11) {
+	private func mark(_ state: State) -> some View {
+		Group {
 			switch state {
 			case .done: DoneMark()
 			case .current: ArcSpinner()
 			case .waiting: Circle().strokeBorder(Palette.ring, lineWidth: 2).frame(width: 17, height: 17).frame(width: 22, height: 22).accessibilityHidden(true)
 			}
+		}
+	}
+
+	private func row(_ step: SyncProgress.Step, state: State) -> some View {
+		HStack(spacing: 11) {
+			mark(state)
+			Text(title(step, state)).font(.system(size: 14, weight: state == .current ? .semibold : .regular))
+				.foregroundStyle(state == .waiting ? Palette.muted : Palette.ink)
+			Spacer(minLength: 0)
+		}
+		.padding(.horizontal, 14)
+		.padding(.vertical, state == .current ? 11 : 0)
+		.frame(minHeight: 44)
+		.background(state == .current ? Palette.selected : Color.clear)
+		.accessibilityElement(children: .combine)
+	}
+
+	/// A stage of copying: its count, its bar, and what it's working on. A stage that has done
+	/// every item is done, while the others still run.
+	private func stageRow(_ stage: SyncProgress.Doing, state step: State) -> some View {
+		let count = switch stage {
+		case .downloading: progress.downloaded
+		case .converting: progress.ready
+		case .copying: progress.done
+		}
+		let state = step == .current && progress.total > 0 && count >= progress.total ? .done : step
+		let lane = progress.lanes[stage]
+		return HStack(alignment: state == .current ? .top : .center, spacing: 11) {
+			mark(state)
 			VStack(alignment: .leading, spacing: 7) {
-				Text(title(step, state)).font(.system(size: 14, weight: state == .current ? .semibold : .regular))
-					.foregroundStyle(state == .waiting ? Palette.muted : Palette.ink)
-				if state == .current, step == .copying, progress.total > 0 {
-					// Fainter behind the copying: how far the downloading and converting are ahead of it.
-					ProgressBar(
-						fraction: Double(progress.done) / Double(progress.total),
-						ahead: [Double(progress.downloaded) / Double(progress.total), Double(progress.ready) / Double(progress.total)]
-					)
-					// A line for each stage at work, each on its own item.
-					VStack(alignment: .leading, spacing: 3) {
-						ForEach([SyncProgress.Doing.downloading, .converting, .copying], id: \.self) { doing in
-							if let lane = progress.lanes[doing] { line(doing, lane) }
+				HStack {
+					Text(title(stage, state)).font(.system(size: 14, weight: state == .current ? .semibold : .regular))
+						.foregroundStyle(state == .waiting ? Palette.muted : Palette.ink)
+					Spacer(minLength: 8)
+					// The item it's on, as Finder counts.
+					if state == .current, progress.total > 0 {
+						Text("\(min(count + 1, progress.total)) of \(progress.total)")
+							.font(.system(size: 12.5).monospacedDigit())
+							.foregroundStyle(Palette.muted)
+					}
+				}
+				if state == .current, progress.total > 0 {
+					ProgressBar(fraction: fraction(stage, count))
+					// What it's working on. The amount stays whole; a long title gives way.
+					if let lane, lane.index == count {
+						HStack(spacing: 4) {
+							Text(lane.item).lineLimit(1).truncationMode(.tail)
+							if let amount = amount(lane.progress) { Text("· \(amount)").fixedSize() }
 						}
+						.font(.system(size: 12.5))
+						.foregroundStyle(Palette.muted)
 					}
 				}
 			}
@@ -408,29 +449,19 @@ struct SyncingView: View {
 		switch step {
 		case .progress: state == .done ? "Progress synced with Audiobookshelf" : "Syncing progress with Audiobookshelf"
 		case .plays: state == .done ? "\(progress.plays) \(progress.plays == 1 ? "play" : "plays") synced with Navidrome" : "Syncing plays with Navidrome"
-		case .copying:
-			switch state {
-			case .done: "Copied"
-			case .waiting: "Copying"
-			case .current where progress.total == 0: "Copying"
-			// The item it's on, as Finder counts: the first is "1 of …" while it downloads.
-			case .current: "Copying \(min(progress.done + 1, progress.total)) of \(progress.total)"
-			}
-		case .writing: "Writing to the iPod"
+		case .copying: state == .done ? "Written to iPod" : "Writing to iPod"
+		// Saves the iPod's list of what's on it, once everything is copied.
+		case .writing: "Finishing up"
 		case .ejecting: "Ejecting"
 		}
 	}
 
-	/// "Downloading A Feast for Crows · 1.2 GB of 2.4 GB". The amount stays whole; a long title gives way.
-	private func line(_ doing: SyncProgress.Doing, _ lane: SyncProgress.Lane) -> some View {
-		HStack(spacing: 4) {
-			Text("\(doing == .downloading ? "Downloading" : doing == .converting ? "Converting" : "Copying") \(lane.item)")
-				.lineLimit(1)
-				.truncationMode(.tail)
-			if let amount = amount(lane.progress) { Text("· \(amount)").fixedSize() }
+	private func title(_ stage: SyncProgress.Doing, _ state: State) -> String {
+		switch stage {
+		case .downloading: state == .done ? "Downloaded" : "Downloading"
+		case .converting: state == .done ? "Prepared" : "Preparing"
+		case .copying: state == .done ? "Written to iPod" : "Writing to iPod"
 		}
-		.font(.system(size: 12.5))
-		.foregroundStyle(Palette.muted)
 	}
 
 	/// How far an item has got: "1.2 GB of 2.4 GB", or "45%".
@@ -440,5 +471,18 @@ struct SyncingView: View {
 		case .fraction(let fraction)?: "\(Int(fraction * 100))%"
 		case nil: nil
 		}
+	}
+
+	/// How far a stage is through the items, with the one it's on counted as far as it has got.
+	private func fraction(_ stage: SyncProgress.Doing, _ count: Int) -> Double {
+		var part = 0.0
+		if let lane = progress.lanes[stage], lane.index == count {
+			switch lane.progress {
+			case .bytes(let done, let of)?: part = of > 0 ? Double(done) / Double(of) : 0
+			case .fraction(let fraction)?: part = fraction
+			case nil: break
+			}
+		}
+		return (Double(count) + min(max(part, 0), 1)) / Double(progress.total)
 	}
 }

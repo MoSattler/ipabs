@@ -376,6 +376,20 @@ enum Syncer {
 		}
 	}
 
+	/// The stages a plan's items go through: downloading only for items from a server,
+	/// converting only for items that need it.
+	static func stages(_ plan: Plan) -> [SyncProgress.Doing] {
+		var stages: [SyncProgress.Doing] = []
+		if plan.adds.contains(where: { isRemote($0.item) }) { stages.append(.downloading) }
+		if plan.adds.contains(where: converts) { stages.append(.converting) }
+		return stages + [.copying]
+	}
+
+	private static func converts(_ add: Plan.Add) -> Bool {
+		if case .convert = add.decision { return true }
+		return add.merge
+	}
+
 	/// Whether the item comes from a server, so it's downloaded first.
 	private static func isRemote(_ item: SourceItem) -> Bool {
 		item.source == .navidrome || item.source == .audiobookshelf
@@ -384,9 +398,7 @@ enum Syncer {
 	/// What the item takes on this computer until it's on the iPod: its download, if it comes from
 	/// a server, and its conversion, if it needs one.
 	private static func cost(_ add: Plan.Add) -> Int64 {
-		var converts = add.merge
-		if case .convert = add.decision { converts = true }
-		return (isRemote(add.item) ? sourceBytes(add.item) : 0) + (converts ? add.bytes : 0)
+		(isRemote(add.item) ? sourceBytes(add.item) : 0) + (converts(add) ? add.bytes : 0)
 	}
 
 	/// Passes on how far an item has got at most four times a second: more would only redraw the panel.
