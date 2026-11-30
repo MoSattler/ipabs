@@ -119,3 +119,113 @@ private func song(_ name: String, in folder: URL) throws -> IpodAddition {
 	}
 	#expect(try Ipod.read(at: pod).tracks.isEmpty)
 }
+
+/// Stopping a sync keeps what it copied, saved, and leaves the rest for the next one.
+@Test @MainActor func aStoppedSyncKeepsWhatItCopied() async throws {
+	let root = FileManager.default.temporaryDirectory.appendingPathComponent("ipabs-test-\(UUID().uuidString)")
+	defer { try? FileManager.default.removeItem(at: root) }
+	let pod = root.appendingPathComponent("pod").path
+	try FileManager.default.createDirectory(atPath: pod, withIntermediateDirectories: true)
+	try Ipod.initStandIn(at: pod)
+	let plan: Plan = try {
+		var plan = Plan()
+		plan.adds = try ["One", "Two", "Three"].map { name in
+			let track = Track(
+				key: "track:\(name)", source: .musicFolders, path: try song(name, in: root).file, size: 20_000, modified: 0,
+				title: name, artist: "Artist", album: "Album", albumArtist: "Artist", albumID: "album:a",
+				genre: nil, composer: nil, trackNumber: nil, trackCount: nil, discNumber: nil, discCount: nil, year: nil, compilation: false,
+				audio: AudioInfo(codec: "mp3", container: "mp3", sampleRate: 44100, bitsPerSample: 16, channels: 2, bitrate: 128, durationMs: 1000, lossless: false),
+				coverID: nil
+			)
+			return Plan.Add(item: .music(track), decision: .copy, bytes: 20_000)
+		}
+		return plan
+	}()
+	let music = MusicFolders(folders: [], cacheURL: root.appendingPathComponent("music.json"), tools: Tools(ffmpeg: nil, ffprobe: nil, audioToolbox: false))
+	let stopper = Stopper()
+	let context = Syncer.Context(
+		ipod: Ipod.info(at: pod), record: DeviceRecord(), converter: nil, artDir: nil, sources: [.musicFolders: music], cacheDir: root,
+		// Stopped while the second one is copied: it still goes on, the third doesn't.
+		progress: { stage, done, _ in if case .copying = stage, done == 1 { stopper.stop() } }
+	)
+	let task = Task { try await Syncer.run(plan, context) }
+	stopper.task = task
+	let outcome = try await task.value
+	#expect(outcome.stopped)
+	#expect(outcome.added[.music] == 2)
+	#expect(outcome.failures.isEmpty)
+	#expect(Set(try Ipod.read(at: pod).tracks.compactMap(\.title)) == ["One", "Two"])
+	#expect(DeviceRecord.read(pod).items.count == 2)
+}
+
+/// Cancels a task from a callback.
+private final class Stopper: @unchecked Sendable {
+	var task: Task<Syncer.Outcome, Error>?
+	func stop() { task?.cancel() }
+}
+
+/// Stopping a sync stops the conversion under way, rather than waiting for it.
+@Test func cancellingStopsTheProgram() async throws {
+	let started = Date()
+	let task = Task { try await Shell.run("/bin/sleep", ["30"]) }
+	try await Task.sleep(for: .milliseconds(300))
+	task.cancel()
+	await #expect(throws: (any Error).self) { try await task.value }
+	#expect(Date().timeIntervalSince(started) < 10)
+}
+
+/// Stopping a sync in the app: what it copied stays, saved, nothing counts as failed, the rest
+/// waits for the next sync, and the last sync says it was stopped.
+@Test(.enabled(if: Shell.find("ffmpeg") != nil, "needs ffmpeg"))
+@MainActor func aSyncCanBeStopped() async throws {
+	let root = FileManager.default.temporaryDirectory.appendingPathComponent("ipabs-test-\(UUID().uuidString)")
+	defer { try? FileManager.default.removeItem(at: root) }
+	let volumes = root.appendingPathComponent("Volumes")
+	let pod = volumes.appendingPathComponent("TestPod").path
+	try FileManager.default.createDirectory(atPath: pod, withIntermediateDirectories: true)
+	try Ipod.initStandIn(at: pod)
+	// Ten FLACs, each converted to Apple Lossless on its way.
+	let album = root.appendingPathComponent("Music/Artist/Album")
+	try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+	let ffmpeg = try #require(Shell.find("ffmpeg"))
+	for n in 1 ... 10 {
+		_ = try await Shell.run(ffmpeg, [
+			"-v", "error", "-f", "lavfi", "-i", "sine=frequency=\(200 + n * 50):duration=20",
+			"-metadata", "title=Song \(n)", "-metadata", "artist=Artist", "-metadata", "album=Album",
+			album.appendingPathComponent("\(n).flac").path,
+		])
+	}
+	let engine = Engine(
+		paths: AppPaths(data: root.appendingPathComponent("data"), cache: root.appendingPathComponent("cache")),
+		secrets: MemorySecrets(),
+		volumes: [volumes.path],
+		eject: { _ in }
+	)
+	await engine.update {
+		$0.musicSource = .folder
+		$0.musicFolders = [root.appendingPathComponent("Music").path]
+	}
+	await engine.start()
+	#expect(engine.changes[.music] == 10)
+
+	let syncing = Task { await engine.setUpIpod(syncWhenPluggedIn: false) }
+	// Stopped once the first song is on.
+	for _ in 0 ..< 1000 {
+		if case .syncing(let progress) = engine.activity, progress.done >= 1 { break }
+		try await Task.sleep(for: .milliseconds(10))
+	}
+	await engine.stopSync()
+	await syncing.value
+
+	let added = try #require(engine.settings.lastSync?.added)
+	#expect(engine.settings.lastSync?.stopped == true)
+	#expect(added >= 1 && added < 10)
+	#expect(engine.failure == nil)
+	#expect(try Ipod.read(at: pod).tracks.count == added)
+	#expect(DeviceRecord.read(pod).items.count == added)
+	#expect(engine.changes[.music] == 10 - added)
+	// Stopped, it isn't ejected, and the conversion it cut short is gone.
+	#expect(engine.ipod != nil)
+	let converted = root.appendingPathComponent("cache/converted").path
+	#expect(((try? FileManager.default.contentsOfDirectory(atPath: converted)) ?? []).filter { !$0.hasPrefix(".") }.isEmpty)
+}

@@ -3,8 +3,9 @@ import Foundation
 /// Runs a plan, one item at a time: each is downloaded or converted, copied onto the iPod,
 /// and its download and conversion deleted, so this computer only ever holds about one item.
 /// The iPod's database is saved every so often and at the end, so an interrupted sync keeps
-/// what it copied. A sync is finished only once everything is on the iPod, not just handed
-/// to the OS, which can be minutes ahead of a slow iPod.
+/// what it copied. Cancelling its task stops it after the item it's on, cutting a download or
+/// conversion short, and saves what it copied. A sync is finished only once everything is on
+/// the iPod, not just handed to the OS, which can be minutes ahead of a slow iPod.
 @MainActor
 enum Syncer {
 	enum Stage: Sendable {
@@ -38,6 +39,8 @@ enum Syncer {
 		var failures: [String] = []
 		/// The iPod filled up, so the rest wasn't copied.
 		var full = false
+		/// Stopped before everything was copied.
+		var stopped = false
 	}
 
 	/// Room this computer keeps free beyond the one item a sync holds at a time.
@@ -115,6 +118,11 @@ enum Syncer {
 		var unsaved = 0
 		var lastSave = Date()
 		for (index, add) in plan.adds.enumerated() {
+			// Stopped: what's copied is saved below, and the rest waits for the next sync.
+			if Task.isCancelled {
+				outcome.stopped = true
+				break
+			}
 			let title = add.item.title
 			do {
 				let prepared = try await prepare(add, context, index, total)
@@ -139,6 +147,12 @@ enum Syncer {
 					outcome.full = true
 				}
 			} catch {
+				if Task.isCancelled {
+					// Stopping cut its download or conversion short, which isn't a failure. Its download goes too.
+					if let source = context.sources[add.item.source] { await source.discard(add.item) }
+					outcome.stopped = true
+					break
+				}
 				outcome.failures.append("\(title): \(error.localizedDescription)")
 			}
 			if outcome.full { break }

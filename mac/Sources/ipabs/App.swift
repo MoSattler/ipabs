@@ -10,6 +10,7 @@ struct IpabsApp: App {
 	init() {
 		let engine = Engine(paths: .app, secrets: Keychain.app, volumes: ["/Volumes"]) { try await Disks.eject($0) }
 		_engine = State(initialValue: engine)
+		AppDelegate.engine = engine
 		engine.log.write("ipabs \(AppInfo.version) started, \(AppInfo.system)")
 		Disks.watch { Task { await engine.volumesChanged() } }
 		Task { await engine.start() }
@@ -44,9 +45,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 	static let showsWindow = false
 	#endif
 
+	/// For quitting: a sync under way is stopped first, so what it copied is saved on the iPod.
+	static var engine: Engine?
+
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		// Run straight from a build folder, without the bundle's Info.plist, it would get a Dock icon.
 		if !Self.showsWindow { NSApp.setActivationPolicy(.accessory) }
+	}
+
+	func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+		guard let engine = Self.engine, case .syncing = engine.activity else { return .terminateNow }
+		Task {
+			await engine.stopSync()
+			sender.reply(toApplicationShouldTerminate: true)
+		}
+		return .terminateLater
 	}
 }
 

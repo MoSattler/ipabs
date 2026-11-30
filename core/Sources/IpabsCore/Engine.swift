@@ -64,6 +64,8 @@ public struct SyncProgress: Equatable, Sendable {
 	public var total = 0
 	/// Plays sent.
 	public var plays = 0
+	/// The user stopped it: it ends after the item it's on.
+	public var stopping = false
 }
 
 /// The app without its window: settings, sources and the plugged-in iPod, and what's done
@@ -106,6 +108,8 @@ public final class Engine {
 	/// The mountpoint of an iPod the user said not to sync, until it's unplugged.
 	@ObservationIgnored private var dismissed: String?
 	@ObservationIgnored private var volumesChangedMeanwhile = false
+	/// The sync under way, to stop it.
+	@ObservationIgnored private var running: Task<Void, Never>?
 
 	public init(paths: AppPaths, secrets: SecretStore, volumes: [String], eject: @escaping @Sendable (String) async throws -> Void) {
 		self.paths = paths
@@ -468,50 +472,84 @@ public final class Engine {
 	/// Syncs the plugged-in iPod: where you are in books and episodes, and plays, go to their
 	/// sources; then the iPod gets what the rules pick from each kind's source.
 	public func sync() async {
-		guard var ipod, activity == .idle, ipod.info.writeBlocker == nil else { return }
+		guard let ipod, activity == .idle, ipod.info.writeBlocker == nil else { return }
 		held = nil
 		failure = nil
-		let mountpoint = ipod.info.mountpoint
 		let back = Listening.changes(library, presence)
 		let plays = newPlays()
-		var progress = SyncProgress(steps: [], step: .copying)
-		if back.toSources.contains(where: { $0.item.source == .audiobookshelf }) { progress.steps.append(.progress) }
-		if !plays.plays.isEmpty { progress.steps.append(.plays) }
-		progress.steps += [.copying, .writing]
-		if settings.ejectWhenDone { progress.steps.append(.ejecting) }
-		progress.step = progress.steps[0]
-		activity = .syncing(progress)
+		var steps: [SyncProgress.Step] = []
+		if back.toSources.contains(where: { $0.item.source == .audiobookshelf }) { steps.append(.progress) }
+		if !plays.plays.isEmpty { steps.append(.plays) }
+		steps += [.copying, .writing]
+		if settings.ejectWhenDone { steps.append(.ejecting) }
+		activity = .syncing(SyncProgress(steps: steps, step: steps[0]))
 		log.write("Syncing \(ipod.info.name): \(back.toSources.count) places and \(plays.plays.count) tracks' plays to send")
+		// A task of its own, so stopping it can cut a download or conversion short.
+		let task = Task { await run(ipod, back: back, plays: plays) }
+		running = task
+		await task.value
+		running = nil
+		await catchUpOnVolumes()
+	}
 
+	/// Stops the sync under way after the item it's on, and returns once it has ended. What it
+	/// copied stays on the iPod, saved; the rest waits for the next sync. Writing to the iPod
+	/// and ejecting it are left to finish.
+	public func stopSync() async {
+		if let running, case .syncing(var progress) = activity, !progress.stopping, progress.step != .writing, progress.step != .ejecting {
+			progress.stopping = true
+			// A stopped sync leaves the iPod plugged in.
+			progress.steps.removeAll { $0 == .ejecting }
+			activity = .syncing(progress)
+			log.write("Stopping the sync")
+			running.cancel()
+		}
+		await running?.value
+	}
+
+	private func run(_ connected: ConnectedIpod, back: (toSources: [Listening.ToSource], agreed: [String: Spot]), plays: (plays: [Plays.New], counted: [String: Int])) async {
+		var ipod = connected
+		let mountpoint = ipod.info.mountpoint
 		var failures: [String] = []
 		var record = ipod.record
 		for change in back.toSources {
+			guard !Task.isCancelled else { break }
 			guard let source = sources[change.item.source] else { continue }
 			do {
 				try await source.saveProgress(change.spot, for: change.item)
 				record.listening[change.dbid] = change.spot
 			} catch {
+				if Task.isCancelled { break }
 				failures.append("\(change.item.title): \(error.localizedDescription)")
 				if error is Unreachable { break }
 			}
 		}
 		for (dbid, spot) in back.agreed { record.listening[dbid] = spot }
-		if !plays.plays.isEmpty {
-			progress.step = .plays
-			activity = .syncing(progress)
-		}
+		if !plays.plays.isEmpty { updateProgress { $0.step = .plays } }
+		var sent = 0
 		for play in plays.plays {
+			guard !Task.isCancelled else { break }
 			guard let source = sources[play.track.source] else { continue }
 			do {
 				try await source.savePlays(play.count, lastPlayedAt: play.lastPlayedAt, for: play.track)
 				record.plays[play.dbid] = play.total
-				progress.plays += play.count
+				sent += play.count
+				updateProgress { $0.plays = sent }
 			} catch {
+				if Task.isCancelled { break }
 				failures.append("Plays of \(play.track.title): \(error.localizedDescription)")
 				if error is Unreachable { break }
 			}
 		}
 		for (dbid, count) in plays.counted { record.plays[dbid] = count }
+		// What the sources were told goes on the iPod right away, so it's never sent twice, even
+		// when the sync stops or fails before anything is copied.
+		if !back.toSources.isEmpty || !back.agreed.isEmpty || !plays.plays.isEmpty || !plays.counted.isEmpty {
+			try? await IpodQueue.run { [record] in
+				try record.write(mountpoint)
+				try Ipod.flush(mountpoint)
+			}
+		}
 
 		// The sources took the iPod's places, which can change what the rules pick: a finished book comes off.
 		for name in Set(back.toSources.map(\.item.source)) where catalogs[name] != nil {
@@ -521,48 +559,49 @@ public final class Engine {
 		self.ipod = ipod
 		relocate()
 
-		progress.step = .copying
-		activity = .syncing(progress)
-		log.write("Plan: \(plan.adds.count) to add, \(plan.removes.count) to take off, \(plan.updates.count) places to move, \(plan.playlists.count + plan.removePlaylists.count) playlists to change")
-		for skipped in plan.skipped { log.write("Skipped: \(skipped)") }
-		let outcome: Syncer.Outcome
-		do {
-			outcome = try await Syncer.run(plan, Syncer.Context(
-				ipod: ipod.info,
-				record: record,
-				converter: converter,
-				artDir: ipod.info.supportsArtwork ? paths.cache.appendingPathComponent("covers") : nil,
-				sources: sources,
-				cacheDir: paths.cache,
-				progress: { [weak self] stage, done, total in Task { @MainActor in self?.report(stage, done, total) } }
-			))
-		} catch {
-			failure = error.localizedDescription
-			log.write("Sync failed: \(error.localizedDescription)")
-			activity = .idle
-			await reload(mountpoint)
-			await catchUpOnVolumes()
-			return
+		var outcome = Syncer.Outcome(record: record)
+		if Task.isCancelled {
+			outcome.stopped = true
+		} else {
+			updateProgress { $0.step = .copying }
+			log.write("Plan: \(plan.adds.count) to add, \(plan.removes.count) to take off, \(plan.updates.count) places to move, \(plan.playlists.count + plan.removePlaylists.count) playlists to change")
+			for skipped in plan.skipped { log.write("Skipped: \(skipped)") }
+			do {
+				outcome = try await Syncer.run(plan, Syncer.Context(
+					ipod: ipod.info,
+					record: record,
+					converter: converter,
+					artDir: ipod.info.supportsArtwork ? paths.cache.appendingPathComponent("covers") : nil,
+					sources: sources,
+					cacheDir: paths.cache,
+					progress: { [weak self] stage, done, total in Task { @MainActor in self?.report(stage, done, total) } }
+				))
+			} catch {
+				failure = error.localizedDescription
+				log.write("Sync failed: \(error.localizedDescription)")
+				activity = .idle
+				await reload(mountpoint)
+				return
+			}
 		}
 		failures += outcome.failures
 		if outcome.full { failures.insert("The iPod is full, so not everything was copied.", at: 0) }
-		settings.lastSync = LastSync(date: Date(), added: outcome.added.values.reduce(0, +), removed: outcome.removed, plays: progress.plays, failures: failures)
+		let added = outcome.added.values.reduce(0, +)
+		settings.lastSync = LastSync(date: Date(), added: added, removed: outcome.removed, plays: sent, failures: failures, stopped: outcome.stopped ? true : nil)
 		save()
-		log.write("Synced \(ipod.info.name): \(settings.lastSync!.added) added, \(outcome.removed) removed, \(progress.plays) plays sent, \(failures.count) didn't sync")
+		log.write("\(outcome.stopped ? "Stopped syncing" : "Synced") \(ipod.info.name): \(added) added, \(outcome.removed) removed, \(sent) plays sent, \(failures.count) didn't sync")
 		for failed in failures { log.write("Didn't sync: \(failed)") }
 		ipod.record = outcome.record
 		self.ipod = ipod
 
-		if settings.ejectWhenDone {
-			progress.step = .ejecting
-			activity = .syncing(progress)
+		if settings.ejectWhenDone, !stopping {
+			updateProgress { $0.step = .ejecting }
 			do {
 				try await ejectVolume(mountpoint)
 				log.write("Ejected \(ipod.info.name)")
 				self.ipod = nil
 				activity = .idle
 				relocate()
-				await catchUpOnVolumes()
 				return
 			} catch {
 				failure = "Couldn't eject the iPod: \(error.localizedDescription)"
@@ -574,7 +613,18 @@ public final class Engine {
 		}
 		activity = .idle
 		await reload(mountpoint)
-		await catchUpOnVolumes()
+	}
+
+	/// Changes what the sync under way shows.
+	private func updateProgress(_ change: (inout SyncProgress) -> Void) {
+		guard case .syncing(var progress) = activity else { return }
+		change(&progress)
+		activity = .syncing(progress)
+	}
+
+	/// Whether the user stopped the sync under way.
+	private var stopping: Bool {
+		if case .syncing(let progress) = activity { progress.stopping } else { false }
 	}
 
 	private func report(_ stage: Syncer.Stage, _ done: Int, _ total: Int) {
