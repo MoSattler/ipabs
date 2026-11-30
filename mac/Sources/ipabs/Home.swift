@@ -253,29 +253,50 @@ struct NewIpodView: View {
 	@State private var auto = true
 
 	var body: some View {
-		let kinds = Kind.allCases.filter { engine.settings.source(for: $0) != nil }
-		let total = kinds.reduce(Int64(0)) { $0 + engine.bytes($1) }
+		let problems = engine.problems
+		let chosen = Kind.allCases.filter { engine.settings.source(for: $0) != nil }
+		// Only kinds whose source can be asked go on the iPod.
+		let ready = chosen.filter { problems[$0] == nil }
+		let total = ready.reduce(Int64(0)) { $0 + engine.bytes($1) }
 		VStack(spacing: 0) {
 			HomeHeader(title: "New iPod", subtitle: "\(formatBytes(ipod.info.freeBytes)) free") { open(.settings) }
 			VStack(alignment: .leading, spacing: 12) {
 				Text("Sync this iPod?").font(.system(size: 19, weight: .semibold)).padding(.horizontal, 2)
 				if let blocker = ipod.info.writeBlocker { Notice(message: blocker) }
-				if kinds.isEmpty {
-					Button("Choose what goes on it") { open(.settings) }.buttonStyle(SecondaryButton(wide: true))
-				} else {
-					Card {
-						ForEach(kinds, id: \.self) { kind in
+				Card {
+					ForEach(Array(Kind.allCases.enumerated()), id: \.element) { index, kind in
+						if index > 0 { RowDivider() }
+						// Each kind leads to its settings, to set it up or put right what's wrong.
+						Button { open(.kind(kind)) } label: {
 							HStack(spacing: 12) {
 								KindTile(kind: kind, size: 30)
-								Text(kind.title).font(.system(size: 14, weight: .semibold))
-								Spacer()
-								Text(formatBytes(engine.bytes(kind))).font(.system(size: 13)).monospacedDigit().foregroundStyle(Palette.muted)
+								VStack(alignment: .leading, spacing: 1) {
+									Text(kind.title).font(.system(size: 14, weight: .semibold))
+									if let problem = problems[kind] {
+										Label(problem, systemImage: "exclamationmark.triangle")
+											.font(.system(size: 12.5))
+											.foregroundStyle(Palette.warning)
+											.lineLimit(1)
+									}
+								}
+								Spacer(minLength: 8)
+								if engine.settings.source(for: kind) == nil {
+									Text("Off").font(.system(size: 13)).foregroundStyle(Palette.secondary)
+								} else if problems[kind] == nil {
+									Text(formatBytes(engine.bytes(kind))).font(.system(size: 13)).monospacedDigit().foregroundStyle(Palette.muted)
+								}
+								Chevron()
 							}
 							.padding(.leading, 12)
-							.padding(.trailing, 14)
+							.padding(.trailing, 12)
 							.frame(minHeight: 48)
-							RowDivider()
+							.padding(.vertical, problems[kind] == nil ? 0 : 6)
+							.contentShape(Rectangle())
 						}
+						.buttonStyle(.plain)
+					}
+					if !ready.isEmpty {
+						RowDivider()
 						HStack {
 							Text(total <= ipod.info.freeBytes ? "Fits" : "Doesn't fit").foregroundStyle(total <= ipod.info.freeBytes ? Palette.muted : Palette.warning)
 							Spacer()
@@ -295,11 +316,6 @@ struct NewIpodView: View {
 					}
 					.font(.system(size: 13))
 					.padding(.horizontal, 2)
-				} else {
-					Label("\(Kind.music.items(engine.removals).capitalizedFirst) ipabs put on it before \(engine.removals == 1 ? "comes" : "come") off.", systemImage: "exclamationmark.triangle")
-						.font(.system(size: 13))
-						.foregroundStyle(Palette.warning)
-						.padding(.horizontal, 2)
 				}
 				Card { SwitchRow(title: "Sync whenever it's plugged in", isOn: $auto) }
 				HStack(spacing: 8) {
@@ -307,7 +323,7 @@ struct NewIpodView: View {
 						Label("Sync now", systemImage: "arrow.triangle.2.circlepath")
 					}
 					.buttonStyle(PrimaryButton())
-					.disabled(kinds.isEmpty || ipod.info.writeBlocker != nil || engine.activity != .idle)
+					.disabled(ready.isEmpty || ipod.info.writeBlocker != nil || engine.activity != .idle)
 					Button("Not this iPod") { Task { await engine.dismissIpod() } }.buttonStyle(SecondaryButton())
 				}
 			}
