@@ -1,14 +1,15 @@
 # Goals
 
-**ipabs** (working name) is a desktop app that syncs **music, audiobooks and podcasts** to classic iPods. It starts with local files and podcast feeds, and grows through **plugins** that connect it to servers such as Audiobookshelf and Navidrome, ideally syncing listening progress back to them.
+**ipabs** (working name) is a menu-bar app that syncs **music, audiobooks and podcasts** to classic iPods from the services people use now: Navidrome for music, Audiobookshelf for audiobooks and podcasts, or folders on the computer. Each kind has one source and a rule for what goes on, the iPod syncs when it's plugged in, and listening progress and plays go back to the servers.
 
 The closest existing app is PodCenter, a Mac-only paid app with no server sources or plugins.
 
-First-look design (five screens: iPod overview, Audiobooks, Podcasts, Review before sync, Sources & plugins): [design canvas](https://claude.ai/artifact/2e2FwNhTokqkSrUrfuFs3L).
+Design of the menu-bar popover (ready to sync, syncing, no iPod, new iPod, settings, and a screen for each kind): [design canvas](https://claude.ai/artifact/LFrBoX7i5L4ogsf3qs8neL). The 0.x app's window design: [first-look canvas](https://claude.ai/artifact/2e2FwNhTokqkSrUrfuFs3L).
 
 ## Platforms
 
-- **macOS and Linux** are supported from the first release.
+- **macOS** first, as a menu-bar app.
+- **Linux** later: the sync (`core/`) is Swift and libgpod with no UI, so a Linux app can share it. Versions 0.x ran on Linux.
 - **Windows: not planned for now.** It would cost us a libgpod build (via MSYS2), and many users would have to wipe their iPods: Windows can't read Mac-formatted iPods.
 - **On Linux,** a Mac-formatted iPod (journaled HFS+) is read-only unless journaling is turned off. A Windows-formatted (FAT32) iPod works on both platforms. The app should detect this and explain the fix rather than fail.
 
@@ -41,10 +42,7 @@ As in PodCenter, audiobooks and podcasts are never re-encoded unless the iPod ca
 
 - **Local music folders:** scanned in place, with no copying into a library.
 - **Local audiobook folders:** a book is either one `.m4b` or a folder of MP3s. A folder is merged into one `.m4b` with chapters using ffmpeg.
-- **Podcasts:**
-  - Follow a show by feed URL, or search a podcast directory.
-  - OPML import and export.
-  - Download chosen episodes and sync them.
+- **Podcasts:** from Audiobookshelf. The 0.x app followed feeds itself; that's dropped for now.
 
 ### Plugins (after that)
 
@@ -93,8 +91,8 @@ Windows, iPhone/iPod touch, video, photos, firmware restore, Spotify/Apple Music
 
 | Decision | Options and notes |
 |---|---|
-| App stack | **Decided:** Electrobun (TypeScript on Bun with a React UI, like Stault) plus a small C helper program that uses libgpod. Electrobun officially supports macOS and Ubuntu 24.04+; other distros are community-supported |
-| Plugin format | **Decided:** TypeScript modules that ship with the app, each a `Source` (`src/bun/plugins/`), with secrets in the system keychain. Third-party plugins aren't loaded for now; if they come, they'd need their own process and a trust model |
+| App stack | **Decided:** Swift. A package with no UI (`core/`) syncs, through libgpod; a SwiftUI menu-bar app (`mac/`) shows it. Versions 0.x were Electrobun (TypeScript and React) with a C helper |
+| Sources | **Decided:** Swift actors that ship with the app, each a `Source` (`core/Sources/IpabsCore/Library/Source.swift`), with secrets in the system keychain. One source per kind, chosen in the settings; third-party sources aren't loaded |
 | Podcast directory | Apple's search API for now (no key, what PodCenter uses). Podcast Index (open, needs a free API key) is the alternative |
 | Audiobook merging | Merge locally with ffmpeg (works for any account), or use Audiobookshelf's M4B tool (admin only, and it permanently replaces the files on the server) |
 | Conflict rule for positions | **Decided:** the iPod keeps the place where it and the server last agreed, so a change on one side goes to the other. When both changed, the one further along wins: a place never moves backwards on its own. (Timestamps can't decide it: the iPod only stamps a track when it's played to the end.) |

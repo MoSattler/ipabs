@@ -5,15 +5,13 @@ name: Release
 #
 #   Push to main         opens or updates the release PR: next version, changelog
 #   Release PR merged    tags the version and publishes the GitHub release, then
-#                        builds stable installers and attaches them to it with
-#                        notes on installing them
-#   Manual run           canary installers, kept on the run for testing
-#   PR touching the      the same canary build, as a check that packaging
-#   packaging files      still works
+#                        builds the macOS app and attaches it, with notes on
+#                        installing it
+#   Manual run           a test build, kept on the run
+#   PR touching the app  the tests, and the same build, as a check
 #
-# The builds live in this workflow because a tag created by a workflow does not
-# start another one. Hutch can only build for the OS it runs on, so each
-# platform needs its own runner.
+# The build lives in this workflow because a tag created by a workflow does not
+# start another one.
 
 on:
   push:
@@ -22,10 +20,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
-      - electrobun.config.ts
-      - hutch.config.ts
-      - hutch.lock
-      - native/**
+      - core/**
+      - mac/**
 
 # A newer push to a PR replaces its build. Runs on main never replace each other.
 concurrency:
@@ -34,10 +30,6 @@ concurrency:
 
 permissions:
   contents: read
-
-env:
-  # Keep in step with the "@hutch cli=" pragma at the top of hutch.config.ts.
-  HUTCH_VERSION: "0.30.0"
 
 jobs:
   release-please:
@@ -56,47 +48,31 @@ jobs:
         id: release
 
   build:
-    name: Build (${{ matrix.name }})
+    name: Build (macOS arm64)
     needs: release-please
     # Pushes to main build only when they released a version.
     if: ${{ !cancelled() && (needs.release-please.result == 'skipped' || needs.release-please.outputs.release_created == 'true') }}
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS arm64
-            runner: macos-latest
-          - name: Linux x64
-            runner: ubuntu-latest
-    env:
-      CHANNEL: ${{ needs.release-please.outputs.release_created == 'true' && 'stable' || 'canary' }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Hutch
-        run: |
-          curl -fsSL https://hutch.blackboard.sh/hutch/install.sh | sh -s -- --version "$HUTCH_VERSION" --no-modify-path
-          echo "$HOME/.hutch/bin" >> "$GITHUB_PATH"
-
-      # What native/scripts/build-libgpod.sh and the iPod helper build against.
-      - name: Install libgpod's build dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: brew install glib gdk-pixbuf libplist libxml2 sqlite intltool pkgconf
-
-      - name: Install libgpod (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgpod-dev pkg-config
-
+      # What core/scripts/build-libgpod.sh builds against (Homebrew has no libgpod), and
+      # ffmpeg for the tests.
       - name: Install dependencies
-        run: hutch run install
+        run: brew install glib gdk-pixbuf libplist libxml2 sqlite intltool pkgconf ffmpeg
+
+      - name: Test
+        run: make -C core test
 
       - name: Build
-        run: hutch run ${{ env.CHANNEL == 'stable' && 'build' || 'build:canary' }}
+        run: |
+          make -C mac dmg
+          mkdir artifacts
+          cp mac/build/ipabs.dmg artifacts/macos-arm64-ipabs.dmg
 
       - uses: actions/upload-artifact@v7
         with:
-          name: ipabs-${{ env.CHANNEL }}-${{ runner.os }}-${{ runner.arch }}
+          name: ipabs-macos-arm64
           path: artifacts/
           if-no-files-found: error
           retention-days: 14

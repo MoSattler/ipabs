@@ -1,0 +1,4 @@
+module CGpod [system] {
+	header "shim.h"
+	export *
+}
