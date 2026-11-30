@@ -96,7 +96,6 @@ export type Show = {
 	title: string;
 	author: string;
 	feedUrl: string;
-	artworkUrl: string | null;
 	keep: KeepRule;
 	removePlayed: boolean;
 	episodes: Episode[];
@@ -146,7 +145,8 @@ export type SyncPlan = {
 };
 
 export type SyncProgress = {
-	phase: "downloading" | "converting" | "writing" | "done" | "failed";
+	/** `writing`: everything is copied, and the sync waits until it's all on the iPod. */
+	phase: "downloading" | "converting" | "copying" | "writing" | "done" | "failed";
 	done: number;
 	total: number;
 	current: string | null;

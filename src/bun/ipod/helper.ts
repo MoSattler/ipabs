@@ -127,7 +127,8 @@ export type ApplyResult = {
 	error?: string;
 };
 
-export type ApplyProgress = { done: number; total: number; title: string | null };
+/** `writing`: every file is copied; the database is being written, and the iPod is catching up. */
+export type ApplyProgress = { stage: "copying" | "writing"; done: number; total: number; title: string | null };
 
 export class IpodHelper {
 	constructor(private readonly path: string) {}
@@ -140,9 +141,15 @@ export class IpodHelper {
 		return this.call<HelperList>(["list", mountpoint]);
 	}
 
+	/** Waits until everything written to the iPod is on it, not just in the computer's memory. */
+	async flush(mountpoint: string) {
+		await this.call<{ ok: true }>(["flush", mountpoint]);
+	}
+
 	/**
-	 * Applies a plan in one database write. Failures of single tracks come back
-	 * in `failed`; a failure to save the database throws.
+	 * Applies a plan in one database write, and returns once it's all on the
+	 * iPod. Failures of single tracks come back in `failed`; a failure to save
+	 * the database, or to get it onto the iPod, throws.
 	 */
 	async apply(
 		mountpoint: string,

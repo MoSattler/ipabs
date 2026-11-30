@@ -148,7 +148,7 @@ async function prepare(add: AddItem, ctx: SyncContext): Promise<AddSpec> {
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** Runs a plan: prepares every file, then changes the iPod's database in one write. */
+/** Runs a plan: prepares every file, then changes the iPod's database in one write. Returns once it's all on the iPod. */
 export async function runSync(plan: Plan, ctx: SyncContext): Promise<SyncOutcome> {
 	/** `agreed`: for a book whose source keeps its place, where both sides stand once it's on the iPod. */
 	const specs: (AddSpec & { key: string; agreed?: Spot })[] = [];
@@ -182,7 +182,7 @@ export async function runSync(plan: Plan, ctx: SyncContext): Promise<SyncOutcome
 		tracks: playlist.members.flatMap((member) => member.dbid ?? added.get(member.key) ?? []),
 	}));
 
-	ctx.onProgress({ phase: "writing", done: 0, total: specs.length + plan.removes.length + plan.updates.length, current: null, message: null });
+	ctx.onProgress({ phase: "copying", done: 0, total: specs.length + plan.removes.length + plan.updates.length, current: null, message: null });
 	const result = await ctx.helper.apply(
 		ctx.mountpoint,
 		{
@@ -193,7 +193,7 @@ export async function runSync(plan: Plan, ctx: SyncContext): Promise<SyncOutcome
 			removePlaylists: plan.removePlaylists,
 		},
 		ctx.planPath,
-		(progress) => ctx.onProgress({ phase: "writing", ...progress, current: progress.title, message: null }),
+		(progress) => ctx.onProgress({ phase: progress.stage, done: progress.done, total: progress.total, current: progress.title, message: null }),
 	);
 
 	const now = Date.now();
@@ -216,6 +216,8 @@ export async function runSync(plan: Plan, ctx: SyncContext): Promise<SyncOutcome
 		if (playlist) managedPlaylists[name] = playlist.key;
 	}
 	writeDeviceRecord(ctx.mountpoint, ctx.record);
+	// Like the database, the record has to be on the iPod, not just in the computer's memory, before the sync is done.
+	await ctx.helper.flush(ctx.mountpoint);
 
 	for (const failure of result.failed) {
 		const name = failure.index !== undefined ? specs[failure.index]?.title : failure.dbid;

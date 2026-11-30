@@ -3,7 +3,7 @@ import { basename, dirname, extname } from "node:path";
 import { parseFile } from "music-metadata";
 import { pathKey, shortHash } from "../ids";
 import { readJson, writeJson } from "../json-file";
-import { AUDIOBOOK_FOLDERS, type Source, type SourceItem } from "../plugins/source";
+import { AUDIOBOOK_FOLDERS, type CoverItem, type Source, type SourceItem } from "../plugins/source";
 import { findArtwork } from "../sync/artwork";
 import type { Spot } from "../sync/listening";
 import type { Library } from "../sync/planner";
@@ -72,7 +72,7 @@ export class AudiobookLibrary implements Source {
 		return item.book.files;
 	}
 
-	artwork(item: SourceItem, artDir: string): Promise<string | null> {
+	artwork(item: CoverItem, artDir: string): Promise<string | null> {
 		if (item.kind !== "audiobook") return Promise.resolve(null);
 		const { book } = item;
 		return findArtwork(book.files, dirname(book.files[0]), artDir, `book-${book.id}`);

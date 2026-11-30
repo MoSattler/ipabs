@@ -3,7 +3,7 @@ import { basename, dirname, extname } from "node:path";
 import { parseFile } from "music-metadata";
 import { normalize, pathKey, shortHash } from "../ids";
 import { readJson, writeJson } from "../json-file";
-import { MUSIC_FOLDERS, type Source, type SourceItem } from "../plugins/source";
+import { type CoverItem, MUSIC_FOLDERS, type Source, type SourceItem } from "../plugins/source";
 import { findArtwork } from "../sync/artwork";
 import type { Library } from "../sync/planner";
 import { allAudioFiles } from "./files";
@@ -130,7 +130,7 @@ export class MusicLibrary implements Source {
 		return [item.track.path];
 	}
 
-	artwork(item: SourceItem, artDir: string): Promise<string | null> {
+	artwork(item: CoverItem, artDir: string): Promise<string | null> {
 		if (item.kind !== "music") return Promise.resolve(null);
 		const { track } = item;
 		return findArtwork([track.path], dirname(track.path), artDir, track.albumId.replace(":", "-"));

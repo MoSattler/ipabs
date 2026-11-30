@@ -584,6 +584,12 @@ a {
 	display: block;
 }
 
+/* A cover in place of the tile. */
+img.tile {
+	padding: 0;
+	object-fit: cover;
+}
+
 .progress {
 	height: 6px;
 	border-radius: 3px;

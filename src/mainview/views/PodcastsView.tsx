@@ -1,6 +1,7 @@
 import { type FormEvent, useState } from "react";
 import type { KeepRule, SearchResult } from "../../shared/model";
 import { api } from "../api";
+import { Cover } from "../components/Cover";
 import { Icon } from "../components/Icon";
 import { formatClock, formatDate, plural, tileColour } from "../format";
 import { showToast, useApp } from "../state/store";
@@ -140,13 +141,7 @@ export function PodcastsView() {
 									onClick={() => setSelectedId(s.id)}
 									style={{ width: "100%", border: 0, textAlign: "left", background: s.id === show.id ? "var(--accent-soft)" : "transparent" }}
 								>
-									{s.artworkUrl ? (
-										<img src={s.artworkUrl} alt="" width={44} height={44} style={{ borderRadius: 8 }} />
-									) : (
-										<span className="tile" aria-hidden="true" style={{ width: 44, height: 44, background: tileColour(s.title) }}>
-											{s.title}
-										</span>
-									)}
+									<Cover kind="show" id={s.id} title={s.title} size={44} />
 									<span className="grow">
 										<span className="title">{s.title}</span>
 										<span className="tiny muted">
@@ -162,13 +157,7 @@ export function PodcastsView() {
 
 					<section className="card wide" aria-labelledby="show-title" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
 						<div className="row" style={{ gap: 14 }}>
-							{show.artworkUrl ? (
-								<img src={show.artworkUrl} alt="" width={64} height={64} style={{ borderRadius: 10 }} />
-							) : (
-								<span className="tile" aria-hidden="true" style={{ width: 64, height: 64, fontSize: 13, background: tileColour(show.title) }}>
-									{show.title}
-								</span>
-							)}
+							<Cover kind="show" id={show.id} title={show.title} size={64} style={{ fontSize: 13 }} />
 							<div style={{ flex: "1 1 200px", minWidth: 0 }}>
 								<h2 id="show-title" style={{ fontFamily: "var(--display)", fontSize: 22 }}>
 									{show.title}

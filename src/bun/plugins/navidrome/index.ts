@@ -9,7 +9,7 @@ import { shortHash } from "../../ids";
 import { readJson, writeJson } from "../../json-file";
 import type { LibraryTrack } from "../../library/music";
 import type { Library, LibraryPlaylist } from "../../sync/planner";
-import type { PluginContext, PluginDefinition, Source, SourceItem } from "../source";
+import type { CoverItem, PluginContext, PluginDefinition, Source, SourceItem } from "../source";
 import { SubsonicClient, type SubsonicSong } from "./client";
 
 export const NAVIDROME = "navidrome";
@@ -134,7 +134,7 @@ class NavidromeSource implements Source {
 		return [path];
 	}
 
-	async artwork(item: SourceItem, artDir: string): Promise<string | null> {
+	async artwork(item: CoverItem, artDir: string): Promise<string | null> {
 		if (item.kind !== "music") return null;
 		const { track } = item;
 		const path = join(artDir, `navidrome-${track.albumId.replaceAll(":", "-")}.jpg`);

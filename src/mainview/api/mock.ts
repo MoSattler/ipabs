@@ -9,6 +9,13 @@ import type { Api } from "./index";
 const GB = 1_000_000_000;
 const MIN = 60_000;
 
+/** Items with a cover, as a hue for a stand-in gradient. The rest show their tile. */
+const COVER_HUES: Record<string, number> = { x1: 205, x3: 15, x4: 160, b1: 260, b3: 30, radiolab: 340 };
+const sampleCover = (hue: number) =>
+	`data:image/svg+xml,${encodeURIComponent(
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><linearGradient id="g" x2="1" y2="1"><stop stop-color="hsl(${hue},60%,62%)"/><stop offset="1" stop-color="hsl(${hue + 40},55%,28%)"/></linearGradient><rect width="1" height="1" fill="url(#g)"/></svg>`,
+	)}`;
+
 const episodes = (showId: string, titles: string[]): Episode[] =>
 	titles.map((title, index) => ({
 		id: `${showId}-${index}`,
@@ -30,7 +37,6 @@ const shows: Show[] = [
 		title: "Radiolab",
 		author: "WNYC Studios",
 		feedUrl: "https://example.com/radiolab.xml",
-		artworkUrl: null,
 		keep: "latest3",
 		removePlayed: true,
 		refreshedAt: Date.now(),
@@ -43,7 +49,6 @@ const shows: Show[] = [
 		title: "In Our Time",
 		author: "BBC Radio 4",
 		feedUrl: "https://example.com/iot.xml",
-		artworkUrl: null,
 		keep: "latest1",
 		removePlayed: true,
 		refreshedAt: Date.now(),
@@ -188,6 +193,7 @@ export function createMockApi(): Api {
 		setAlbumsWanted: async ({ ids, wanted }) =>
 			patch({ albums: state.albums.map((album) => (ids.includes(album.id) ? { ...album, wanted } : album)) }),
 		setBookWanted: async ({ id, wanted }) => patch({ books: state.books.map((book) => (book.id === id ? { ...book, wanted } : book)) }),
+		getCover: async ({ id }) => (id in COVER_HUES ? sampleCover(COVER_HUES[id]) : null),
 		searchPodcasts: async ({ term }) => [
 			{ title: `${term} (search result)`, author: "A Network", feedUrl: "https://example.com/feed.xml", artworkUrl: null, episodes: 120 },
 		],
@@ -207,8 +213,13 @@ export function createMockApi(): Api {
 		importOpml: () => done,
 		planSync: async () => state.plan,
 		runSync: async () => {
+			const wait = () => new Promise((resolve) => setTimeout(resolve, 1500));
 			patch({ sync: { phase: "converting", done: 1, total: 4, current: "Kind of Blue", message: null, summary: [] } });
-			await new Promise((resolve) => setTimeout(resolve, 1500));
+			await wait();
+			patch({ sync: { phase: "copying", done: 2, total: 4, current: "So What", message: null, summary: [] } });
+			await wait();
+			patch({ sync: { phase: "writing", done: 4, total: 4, current: null, message: null, summary: [] } });
+			await wait();
 			patch({ sync: { phase: "done", done: 1, total: 1, current: null, message: null, summary: ["Added 15 tracks, 1 audiobook, 1 episode.", "Removed 1 track."] } });
 		},
 		refreshDevice: () => done,

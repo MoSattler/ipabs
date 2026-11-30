@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
 import type { Book } from "../../shared/model";
 import { api } from "../api";
+import { Cover } from "../components/Cover";
 import { Icon } from "../components/Icon";
-import { formatBytes, formatClock, formatLength, plural, tileColour } from "../format";
+import { formatBytes, formatClock, formatLength, plural } from "../format";
 import { go, useApp } from "../state/store";
 
 type Filter = "all" | "onDevice" | "inProgress" | "notStarted" | "finished";
@@ -20,9 +21,7 @@ function Detail({ book }: { book: Book }) {
 	return (
 		<aside className="card narrow" aria-labelledby="book-title" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
 			<div style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
-				<span className="tile" aria-hidden="true" style={{ width: 88, height: 88, fontSize: 14, padding: 10, background: tileColour(book.title) }}>
-					{book.title}
-				</span>
+				<Cover kind="book" id={book.id} title={book.title} size={88} style={{ fontSize: 14, padding: 10 }} />
 				<div style={{ minWidth: 0 }}>
 					<h2 id="book-title" style={{ fontFamily: "var(--display)", fontSize: 20, lineHeight: 1.2 }}>
 						{book.title}
@@ -155,9 +154,7 @@ export function AudiobooksView() {
 						return (
 							<li key={book.id}>
 								<div className={`list-row selectable${selected?.id === book.id ? " selected" : ""}`} onClick={() => setSelectedId(book.id)}>
-									<span className="tile" aria-hidden="true" style={{ background: tileColour(book.title) }}>
-										{book.title}
-									</span>
+									<Cover kind="book" id={book.id} title={book.title} />
 									<button
 										type="button"
 										className="grow"

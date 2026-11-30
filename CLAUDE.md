@@ -14,11 +14,12 @@ Stack: Electrobun 2 (Bun main process + system webview), React 19, Vite 7, plain
 
 ## Architecture
 
-- `native/ipod-helper/main.c` reads and writes the iPod's database through libgpod: `info`, `list`, `apply <plan.json>`, and `init` (sets up a stand-in iPod in a folder, for tests). JSON on stdout, progress on stderr. `apply` writes the database once, at the end. Tracks are named by dbid; libgpod renumbers short ids on every write.
+- `native/ipod-helper/main.c` reads and writes the iPod's database through libgpod: `info`, `list`, `apply <plan.json>`, `flush`, and `init` (sets up a stand-in iPod in a folder, for tests). JSON on stdout, progress on stderr. `apply` writes the database once, at the end. Tracks are named by dbid; libgpod renumbers short ids on every write.
 - libgpod: `native/scripts/build-libgpod.sh` builds Debian's 0.8.3 with its patches into `native/deps` on macOS (Homebrew has none). Linux uses the distro's `libgpod-dev`.
 - `src/bun/` is the main process. `index.ts` is the only file that imports `electrobun/main`; `app.ts` holds everything else, so it can be driven without a window.
 - `src/mainview/` is UI only and reaches the main process through `api/` (`rpc.ts` in the app, `mock.ts` in a browser). `src/shared/rpc.ts` is the contract: a new request needs its type there, a handler in `index.ts` and a mock.
 - The main process owns `AppState` (`state.ts`) and pushes patches; `App.publish()` recomputes what the UI shows.
+- Covers reach the UI through the `getCover` request, never in pushed state: the album's, book's or show's source delivers it (`Source.artwork`, with a plugin's own sign-in), and `App.cover()` shrinks it once into `thumbnails/` in the cache folder and answers with a data URL.
 
 ## Plugins (`src/bun/plugins/`)
 
@@ -39,6 +40,7 @@ Stack: Electrobun 2 (Bun main process + system webview), React 19, Vite 7, plain
 - Plays go back to sources that take them (Navidrome, as scrobbles; `sync/plays.ts`). The iPod remembers how many plays of each track were sent (`plays` in `.ipabs/device.json`); plays from before the app first saw a track aren't sent.
 - `sync/formats.ts` decides copy or convert per iPod model (PodCenter's table). Conversion uses ffmpeg's `ipod` muxer, constant-bitrate AAC (`aac_at` on macOS, `aac -aac_pns 0` elsewhere) and 16-bit ALAC.
 - The database is never written for a model libgpod can't identify, or without what its signature needs (`write_blocker` in the helper).
+- A sync is finished only once everything is on the iPod, not just handed to the OS, which can be minutes ahead of a slow iPod. `apply` fsyncs each file as it's copied, then flushes the whole volume (drive cache included) before and after writing the database; the syncer writes `device.json` and runs `flush`. The UI shows this as "Writing to the iPod".
 
 ## Commits and releases
 

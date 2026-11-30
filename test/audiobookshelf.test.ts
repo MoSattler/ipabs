@@ -396,6 +396,11 @@ describe("Audiobookshelf plugin", () => {
 		await abs.saveListening?.({ kind: "podcast", show, episode: show.episodes[0] }, { played: false, positionMs: 12_000 });
 		expect(server.patches).toEqual([{ path: "li-pod/ep-new", body: { currentTime: 12, duration: 30, isFinished: false, progress: 0.4 } }]);
 		expect(abs.catalog().shows[0].episodes[0]).toMatchObject({ played: false, positionMs: 12_000 });
+
+		// Its cover is the one the server has for its item, with or without episodes.
+		server.requests = [];
+		await abs.artwork({ kind: "podcast", show: { ...show, episodes: [] } }, join(root, "show-art"));
+		expect(server.requests).toContain("GET /api/items/li-pod/cover");
 	});
 
 	test("sends a place to the server in seconds", async () => {
