@@ -1,7 +1,9 @@
 /**
  * The parts of the Subsonic API (as Navidrome serves it) the plugin uses.
- * Every request signs in with a fresh token, md5(password + salt), so the
- * password itself never travels. Durations are in seconds.
+ * Requests sign in with an API key (OpenSubsonic's apiKeyAuthentication,
+ * Navidrome 0.65 and later), so the user's password is never needed. Each
+ * request is a form post, which keeps the key out of addresses and server
+ * logs. Durations are in seconds.
  */
 import { download, REQUEST_TIMEOUT_MS, USER_AGENT } from "../../download";
 import { serverAddress } from "../address";
@@ -40,16 +42,17 @@ type Answer = { status: "ok" | "failed"; error?: { code?: number; message?: stri
 const API_VERSION = "1.16.1";
 const PAGE_SIZE = 500;
 
-const md5 = (text: string) => new Bun.CryptoHasher("md5").update(text).digest("hex");
-const salt = () => Buffer.from(crypto.getRandomValues(new Uint8Array(8))).toString("hex");
+/** Subsonic's error codes the plugin tells apart. */
+const MISSING_PARAMETER = 10;
+const AUTH_NOT_SUPPORTED = 42;
+const INVALID_API_KEY = 44;
 
 export class SubsonicClient {
 	readonly address: string;
 
 	constructor(
 		url: string,
-		private readonly username: string,
-		private readonly password: string,
+		private readonly apiKey: string,
 	) {
 		this.address = serverAddress(url);
 	}
@@ -58,18 +61,22 @@ export class SubsonicClient {
 		return new URL(this.address).host;
 	}
 
-	/** A method's address, signed in. */
-	url(method: string, query: Record<string, string | number> = {}): string {
-		const s = salt();
-		const params = new URLSearchParams({ u: this.username, t: md5(this.password + s), s, v: API_VERSION, c: "ipabs", f: "json" });
-		for (const [key, value] of Object.entries(query)) params.set(key, String(value));
-		return `${this.address}/rest/${method}?${params}`;
+	/** A method's form, signed in with the key. */
+	private form(query: Record<string, string | number> = {}): URLSearchParams {
+		const form = new URLSearchParams({ apiKey: this.apiKey, v: API_VERSION, c: "ipabs", f: "json" });
+		for (const [key, value] of Object.entries(query)) form.set(key, String(value));
+		return form;
 	}
 
 	private async call<T>(method: string, query: Record<string, string | number> = {}): Promise<T> {
 		let response: Response;
 		try {
-			response = await fetch(this.url(method, query), { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+			response = await fetch(`${this.address}/rest/${method}`, {
+				method: "POST",
+				headers: { "User-Agent": USER_AGENT },
+				body: this.form(query),
+				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+			});
 		} catch (error) {
 			throw new Error(`Couldn't reach ${this.host}: ${(error as Error).message}`);
 		}
@@ -82,14 +89,20 @@ export class SubsonicClient {
 		}
 		if (!answer) throw new Error(`${this.host} didn't answer like a Navidrome server.`);
 		if (answer.status !== "ok") {
-			if (answer.error?.code === 40) throw new Error("Navidrome didn't accept that username and password.");
+			const code = answer.error?.code;
+			if (code === INVALID_API_KEY) throw new Error("Navidrome didn't accept that API key. It may have been revoked.");
+			// A server from before API keys asks for a username instead.
+			if (code === AUTH_NOT_SUPPORTED || code === MISSING_PARAMETER) throw new Error("This Navidrome doesn't take API keys yet. Update it to 0.65 or later.");
 			throw new Error(answer.error?.message ? `Navidrome said: ${answer.error.message}` : "Navidrome refused.");
 		}
 		return answer;
 	}
 
-	ping() {
-		return this.call<{ type?: string; serverVersion?: string }>("ping");
+	/** Who the key belongs to. */
+	async username(): Promise<string> {
+		const { tokenInfo } = await this.call<{ tokenInfo?: { username?: string } }>("tokenInfo");
+		if (!tokenInfo?.username) throw new Error(`${this.host} didn't answer like a Navidrome server.`);
+		return tokenInfo.username;
 	}
 
 	/**
@@ -146,13 +159,13 @@ export class SubsonicClient {
 		return (await this.call<{ starred2?: { song?: SubsonicSong[] } }>("getStarred2")).starred2?.song ?? [];
 	}
 
-	/** The song's original file, as it is on the server. */
+	/** The song's original file, as it is on the server, whatever the key's player transcodes to. */
 	download(id: string, path: string) {
-		return download(this.url("download", { id }), path);
+		return download(`${this.address}/rest/download`, path, { body: this.form({ id, format: "raw" }) });
 	}
 
 	cover(id: string, path: string) {
-		return download(this.url("getCoverArt", { id, size: 600 }), path);
+		return download(`${this.address}/rest/getCoverArt`, path, { body: this.form({ id, size: 600 }) });
 	}
 
 	/** Records a play that ended at `time` (ms since 1970). */

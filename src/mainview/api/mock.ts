@@ -125,14 +125,11 @@ const state: AppState = {
 			kinds: ["audiobook", "podcast"],
 			fields: [
 				{ key: "url", label: "Server address", kind: "url", placeholder: "https://abs.example.com" },
-				{
-					key: "apiKey",
-					label: "API key",
-					kind: "secret",
-					help: "In Audiobookshelf: Settings, API Keys, Add API Key. Older servers show an API token on your user's page instead.",
-				},
+				{ key: "username", label: "Username", kind: "text" },
+				{ key: "password", label: "Password", kind: "secret", help: "Used once to sign in. Like the Audiobookshelf app, ipabs keeps a session, not your password." },
 			],
-			values: { url: "https://audiobooks.example.net" },
+			sso: { fields: ["url"], help: "Your Audiobookshelf has to allow ipabs once: in Settings, Authentication, add ipabs://oauth to Allowed Mobile Redirect URIs." },
+			values: { url: "https://audiobooks.example.net", username: "me" },
 			state: "connected",
 			account: "me on audiobooks.example.net",
 			error: null,
@@ -145,10 +142,15 @@ const state: AppState = {
 			kinds: ["music"],
 			fields: [
 				{ key: "url", label: "Server address", kind: "url", placeholder: "https://music.example.com" },
-				{ key: "username", label: "Username", kind: "text" },
-				{ key: "password", label: "Password", kind: "secret" },
+				{
+					key: "apiKey",
+					label: "API key",
+					kind: "secret",
+					help: "In Navidrome 0.65 or later: Settings, Players, Create. Name the player ipabs, copy its API key, then save it. Revoking the key there signs ipabs out.",
+				},
 			],
-			values: { url: "https://music.example.net", username: "me" },
+			sso: null,
+			values: { url: "https://music.example.net" },
 			state: "connected",
 			account: "me on music.example.net",
 			error: null,
@@ -168,6 +170,12 @@ export function createMockApi(): Api {
 		handlers.patch?.(change);
 	};
 	const done = Promise.resolve();
+	const connect = (id: string, values: Record<string, string>) =>
+		patch({
+			plugins: state.plugins.map((plugin) =>
+				plugin.id === id ? { ...plugin, state: "connected", values, account: `me on ${values.url ?? "the server"}`, error: null } : plugin,
+			),
+		});
 	return {
 		onPush: (type, handler) => {
 			(handlers as Record<string, unknown>)[type] = handler;
@@ -211,12 +219,9 @@ export function createMockApi(): Api {
 		refreshDevice: () => done,
 		ejectDevice: () => done,
 		selectDevice: () => done,
-		connectPlugin: async ({ id, values }) =>
-			patch({
-				plugins: state.plugins.map((plugin) =>
-					plugin.id === id ? { ...plugin, state: "connected", values, account: `me on ${values.url ?? "the server"}`, error: null } : plugin,
-				),
-			}),
+		connectPlugin: async ({ id, values }) => connect(id, values),
+		connectPluginWithBrowser: async ({ id, values }) => connect(id, values),
+		cancelBrowserSignIn: () => done,
 		disconnectPlugin: async ({ id }) =>
 			patch({ plugins: state.plugins.map((plugin) => (plugin.id === id ? { ...plugin, state: "off", account: null, values: {} } : plugin)) }),
 		refreshPlugin: () => done,
