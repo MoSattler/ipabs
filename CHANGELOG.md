@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0](https://github.com/MoSattler/ipabs/compare/v0.8.0...v0.9.0) (2026-11-30)
+
+
+### Features
+
+* download, convert and copy at the same time ([f63d4b7](https://github.com/MoSattler/ipabs/commit/f63d4b7a74631020b11cd2a67b749e29528f8e6d))
+* download, convert and copy at the same time ([a165a58](https://github.com/MoSattler/ipabs/commit/a165a580cbcd4021316b003e6576f729e7154cf7))
+
 ## [0.8.0](https://github.com/MoSattler/ipabs/compare/v0.7.0...v0.8.0) (2026-11-30)
 
 
