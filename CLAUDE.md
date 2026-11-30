@@ -1,0 +1,36 @@
+# ipabs
+
+Syncs music, audiobooks and podcasts to classic iPods (macOS and Linux). Goals: `docs/goals.md`. Research on PodCenter, the closest existing app, and the pitfalls it hit: `research/podcenter/` (read `changelog.md` before touching sync or the iPod database). First-look design: `design/first-look/`.
+
+Stack: Electrobun 2 (Bun main process + system webview), React 19, Vite 7, plain CSS. iPod database through libgpod, in a C helper.
+
+## Electrobun 2.x and Hutch
+
+- The CLI is Hutch. Tasks live in `hutch.config.ts` and run as `hutch run <task>`; `package.json` scripts are not used. `hutch test` runs the tests.
+- The SDK isn't an npm package: Hutch copies it into `.hutch/devkit` (git-ignored), and `electrobun/main` / `electrobun/view` resolve there through `tsconfig.json` and `vite.config.ts`. Never add `electrobun` to `dependencies`.
+- Install packages with `hutch install` (lockfile `hutch.lock`); run local binaries with `hutch pm exec -- <bin>`.
+- Docs: https://docs.electrobun.dev/electrobun/ (older examples are wrong for 2.x). Stault (`~/stault`) uses the same setup.
+- `Bun.write(path, response)` hangs on some redirected, streamed downloads. Read the body chunk by chunk (`podcasts/feeds.ts` `download`).
+
+## Architecture
+
+- `native/ipod-helper/main.c` reads and writes the iPod's database through libgpod: `info`, `list`, `apply <plan.json>`, and `init` (sets up a stand-in iPod in a folder, for tests). JSON on stdout, progress on stderr. `apply` writes the database once, at the end. Tracks are named by dbid; libgpod renumbers short ids on every write.
+- libgpod: `native/scripts/build-libgpod.sh` builds Debian's 0.8.3 with its patches into `native/deps` on macOS (Homebrew has none). Linux uses the distro's `libgpod-dev`.
+- `src/bun/` is the main process. `index.ts` is the only file that imports `electrobun/main`; `app.ts` holds everything else, so it can be driven without a window.
+- `src/mainview/` is UI only and reaches the main process through `api/` (`rpc.ts` in the app, `mock.ts` in a browser). `src/shared/rpc.ts` is the contract: a new request needs its type there, a handler in `index.ts` and a mock.
+- The main process owns `AppState` (`state.ts`) and pushes patches; `App.publish()` recomputes what the UI shows.
+
+## Sync rules (`src/bun/sync/planner.ts`)
+
+- What the app put on an iPod is recorded on the iPod itself, in `.ipabs/device.json` (dbid → library key). Only those tracks are ever removed, and only when their library item is still there and was unpicked. A vanished item (unplugged drive, removed folder) leaves its track alone.
+- Tracks another app put on the iPod are matched by tags (music), title (audiobooks) or enclosure URL (podcasts), so they aren't copied twice and are never removed.
+- `sync/formats.ts` decides copy or convert per iPod model (PodCenter's table). Conversion uses ffmpeg's `ipod` muxer, constant-bitrate AAC (`aac_at` on macOS, `aac -aac_pns 0` elsewhere) and 16-bit ALAC.
+- The database is never written for a model libgpod can't identify, or without what its signature needs (`write_blocker` in the helper).
+
+## Testing without an iPod
+
+- `hutch test` syncs to a folder the helper sets up as an iPod Video.
+- For the whole app: make a Mac-formatted disk image and set it up as an iPod. It mounts under /Volumes like one.
+  ```bash
+  hdiutil create -size 600m -fs "Journaled HFS+" -volname TestPod /tmp/testpod.dmg && hdiutil attach /tmp/testpod.dmg && native/build/ipod-helper init /Volumes/TestPod MA147
+  ```
