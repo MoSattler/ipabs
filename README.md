@@ -44,7 +44,7 @@ xattr -dr com.apple.quarantine /Applications/ipabs.app
 
 Then plug in the iPod with disk use turned on (in Finder: select the iPod and tick "Enable disk use").
 
-**Linux:** not built yet. The sync itself (`core/`) is plain Swift and libgpod, ready for a Linux app; version 0.3 still runs on Linux.
+**Linux:** not built yet. The sync itself (`core/`) is plain Swift and libgpod, ready for a Linux app; versions up to 0.4 run on Linux.
 
 ## Which iPods
 
