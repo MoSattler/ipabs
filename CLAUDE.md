@@ -2,7 +2,7 @@
 
 Syncs music, audiobooks and podcasts to classic iPods, from a macOS menu-bar app. Goals: `docs/goals.md`. Research on PodCenter, the closest existing app, and the pitfalls it hit: `research/podcenter/` in the main checkout, which git ignores (read `changelog.md` before touching sync or the iPod database). Design of the menu-bar popover: https://claude.ai/artifact/LFrBoX7i5L4ogsf3qs8neL.
 
-Stack: Swift 6 (language mode 5), SwiftPM, SwiftUI (`MenuBarExtra`). The iPod's database through libgpod; ffmpeg for conversion.
+Stack: Swift 6 (language mode 5), SwiftPM, SwiftUI in an AppKit status item and panel. The iPod's database through libgpod; ffmpeg for conversion.
 
 ## Layout
 
@@ -14,6 +14,7 @@ Stack: Swift 6 (language mode 5), SwiftPM, SwiftUI (`MenuBarExtra`). The iPod's 
 ## Architecture
 
 - `Engine` (`core/Sources/IpabsCore/Engine.swift`) is the app without its window: it owns the `Settings`, the sources and the plugged-in iPod, and the UI observes it (`@Observable`, main actor). The Mac app adds what's the Mac's: the keychain (`SecretStore`), disks mounting (`volumesChanged()`), ejecting, the login item, single sign-on.
+- The menu-bar icon and its panel are AppKit's (`mac/Sources/ipabs/StatusItem.swift`): a status item, and a borderless panel showing the SwiftUI screens, placed under the icon whenever their size changes. Not `MenuBarExtra`: its window keeps its bottom edge when the content changes height, so it drifted down the screen.
 - `iPod/Ipod.swift` reads and writes the iPod's database through libgpod, always on `IpodQueue`. `apply` writes the database once, at the end. Tracks are named by dbid (`%016llx`); libgpod renumbers short ids on every write.
 - A `Source` (`Library/Source.swift`) is an actor: `MusicFolders`, `AudiobookFolders`, `NavidromeSource`, `AudiobookshelfSource`. It lists what it has (`catalog()`, without waiting on a disk or server), `refresh()`es, and delivers local files and covers. Only sources that answered in this run change the iPod (`catalogs` in `Engine`).
 - One source per kind, from the settings (`Settings.source(for:)`). A kind never set up (nil) leaves its tracks on the iPod alone; Off takes ipabs's tracks of it off. Podcasts come only from Audiobookshelf: the 0.x app's own feeds are gone.
@@ -47,3 +48,4 @@ Stack: Swift 6 (language mode 5), SwiftPM, SwiftUI (`MenuBarExtra`). The iPod's 
   hdiutil create -size 600m -fs "Journaled HFS+" -volname TestPod /tmp/testpod.dmg && hdiutil attach /tmp/testpod.dmg && make -C core standin POD=/Volumes/TestPod
   ```
 - Screen tools don't offer a menu-bar (LSUIElement) app. To look at the popover with them, set `LSUIElement` to false in the built `Info.plist`, re-sign (`codesign --force --sign - mac/build/ipabs.app`) and open a debug build with `--args --window`, which shows the popover in a window too.
+- A debug build also takes `--open`, which opens the panel at start, and `--volumes <folder>`, which looks for iPods in that folder instead of /Volumes, so a test can't touch a real iPod. A plain folder in it set up with `make -C core standin POD=<folder>/TestPod` shows as a plugged-in iPod once any disk mounts or unmounts.
