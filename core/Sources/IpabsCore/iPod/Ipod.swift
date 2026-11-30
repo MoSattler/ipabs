@@ -16,6 +16,13 @@ public struct IpodInfo: Sendable {
 	public var writeBlocker: String?
 	public var totalBytes: Int64
 	public var freeBytes: Int64
+	/// What a sync needs room for besides its files (`Space`): every file takes whole blocks
+	/// of the disk; saving the database writes each new track's cover in the sizes the model
+	/// shows (an album's tracks share one on newer models), and each database file anew.
+	public var blockBytes: Int64 = 0
+	public var coverBytes: Int64 = 0
+	public var sharedCovers = false
+	public var databaseBytes: Int64 = 0
 
 	/// Who this iPod is across plug-ins and computers: its FireWire ID, else its model and name.
 	public var identity: String { firewireID ?? "\(modelNumber ?? "ipod")-\(name)" }
@@ -40,6 +47,7 @@ public struct IpodTrack: Sendable, Hashable {
 	/// iTunes marks a podcast episode unplayed with 2 and played with 1.
 	public var markUnplayed: Int
 	public var podcastURL: String?
+	public var hasArtwork = false
 }
 
 public struct IpodPlaylist: Sendable {
@@ -160,6 +168,8 @@ public enum Ipod {
 			info.modelName = string(itdb_info_get_ipod_model_name_string(ipod.pointee.ipod_model))
 			info.generation = string(itdb_info_get_ipod_generation_string(ipod.pointee.ipod_generation))
 			info.capacityGB = ipod.pointee.capacity
+			info.coverBytes = info.supportsArtwork ? coverBytes(ipod.pointee.ipod_generation) : 0
+			info.sharedCovers = sharesCovers(ipod.pointee.ipod_generation)
 		}
 		info.firewireID = sysinfo(device, "FirewireGuid")
 		info.writeBlocker = writeBlocker(device, mountpoint: mountpoint)
@@ -167,6 +177,9 @@ public enum Ipod {
 			info.totalBytes = (attributes[.systemSize] as? NSNumber)?.int64Value ?? 0
 			info.freeBytes = (attributes[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
 		}
+		var disk = statvfs()
+		if statvfs(mountpoint, &disk) == 0 { info.blockBytes = Int64(disk.f_frsize) }
+		info.databaseBytes = databaseBytes(mountpoint)
 		return info
 	}
 
@@ -190,7 +203,11 @@ public enum Ipod {
 
 	/// Changes the database in memory and writes it once, at the end, so an interrupted run
 	/// never leaves a half-written database. Returns once everything is on the iPod itself.
-	public static func apply(_ changes: IpodChanges, at mountpoint: String, progress: (Int, Int, String?) -> Void) throws -> IpodResult {
+	///
+	/// Copying stops while `reserveBytes` are still free, for saving the database. If the save
+	/// fails anyway, what was copied comes out again and the rest is saved, so no copied file
+	/// is left on the iPod outside its database.
+	public static func apply(_ changes: IpodChanges, at mountpoint: String, reserveBytes: Int64 = 0, progress: (Int, Int, String?) -> Void) throws -> IpodResult {
 		let device = openDevice(mountpoint)
 		let blocker = writeBlocker(device, mountpoint: mountpoint)
 		let supportsArtwork = itdb_device_supports_artwork(device) != 0
@@ -240,6 +257,11 @@ public enum Ipod {
 				result.failed.append((addition.title, "The file to copy is missing."))
 				continue
 			}
+			// What's copied stays; the rest doesn't fit.
+			if !leavesRoom(mountpoint, size, reserveBytes) {
+				result.full = true
+				break
+			}
 			let track = newTrack(addition)
 			track.pointee.size = UInt32(clamping: size)
 			itdb_track_add(db, track, -1)
@@ -251,7 +273,7 @@ public enum Ipod {
 			var copied = itdb_cp_track_to_ipod(track, addition.file, &error) != 0
 			let path = copied ? takeString(itdb_filename_on_ipod(track)) : nil
 			var message = error.map { string($0.pointee.message) ?? "Copying failed." } ?? "Copying failed."
-			let full = error.map { $0.pointee.domain == g_file_error_quark() && $0.pointee.code == G_FILE_ERROR_NOSPC.rawValue } ?? false
+			let full = error.map(isNoSpace) ?? false
 			if let error { g_error_free(error) }
 			// The next file starts once this one is on the iPod, so progress keeps pace with the iPod.
 			if let path, case let status = cgpod_flush_file(path), status != 0 {
@@ -297,15 +319,94 @@ public enum Ipod {
 		}
 
 		progress(total, total, nil)
-		try flush(mountpoint)
+		let artworkBefore = artworkSizes(mountpoint)
+		do {
+			try save(db, mountpoint)
+		} catch let failure as SaveFailure where !failure.written {
+			// The database on the iPod is as it was, so the files copied for it would only take
+			// up room there. Take them out and save the rest: the removed tracks' files are gone.
+			for (index, track) in added {
+				let path = takeString(itdb_filename_on_ipod(track))
+				detach(db, track)
+				if let path, insideMusicDir(mountpoint, path) { unlink(path) }
+				if !failure.noRoom { result.failed.append((changes.adds[index].title, failure.message)) }
+			}
+			if failure.noRoom { result.full = true }
+			restoreArtwork(mountpoint, before: artworkBefore)
+			if added.isEmpty { throw UserError(failure.message) }
+			result.added = []
+			do {
+				try save(db, mountpoint)
+			} catch {
+				throw UserError(failure.message)
+			}
+		} catch let failure as SaveFailure {
+			throw UserError(failure.message)
+		}
+		return result
+	}
+
+	private struct SaveFailure: Error {
+		var message: String
+		/// The database was written, and only waiting for the iPod to take it failed.
+		var written: Bool
+		var noRoom: Bool
+	}
+
+	/// Writes the database, flushing the iPod before and after, so it's on the iPod once this returns.
+	private static func save(_ db: UnsafeMutablePointer<Itdb_iTunesDB>, _ mountpoint: String) throws {
+		func flushFailure(_ status: Int32, written: Bool) -> SaveFailure {
+			SaveFailure(message: "Couldn't finish writing to the iPod: \(String(cString: strerror(status)))", written: written, noRoom: status == ENOSPC)
+		}
+		var status = cgpod_flush_volume(mountpoint)
+		if status != 0 { throw flushFailure(status, written: false) }
 		var error: UnsafeMutablePointer<GError>?
 		if itdb_write(db, &error) == 0 {
 			let message = error.map { string($0.pointee.message) ?? "unknown error" } ?? "unknown error"
+			let noRoom = error.map(isNoSpace) ?? false
 			if let error { g_error_free(error) }
-			throw UserError("Couldn't save the iPod's database: \(message)")
+			throw SaveFailure(message: "Couldn't save the iPod's database: \(message)", written: false, noRoom: noRoom)
 		}
-		try flush(mountpoint)
-		return result
+		status = cgpod_flush_volume(mountpoint)
+		if status != 0 { throw flushFailure(status, written: true) }
+	}
+
+	private static func isNoSpace(_ error: UnsafeMutablePointer<GError>) -> Bool {
+		error.pointee.domain == g_file_error_quark() && error.pointee.code == G_FILE_ERROR_NOSPC.rawValue
+	}
+
+	/// Whether copying a file this size still leaves `reserve` bytes free on the iPod.
+	private static func leavesRoom(_ mountpoint: String, _ size: Int64, _ reserve: Int64) -> Bool {
+		var disk = statvfs()
+		// Can't tell: the copy finds out.
+		guard statvfs(mountpoint, &disk) == 0, disk.f_frsize > 0 else { return true }
+		let block = Int64(disk.f_frsize)
+		return Int64(disk.f_bavail) * block >= (size + block - 1) / block * block + reserve
+	}
+
+	/// The sizes of the cover art files (.ithmb), by path.
+	private static func artworkSizes(_ mountpoint: String) -> [String: Int64] {
+		guard let dir = takeString(itdb_get_artwork_dir(mountpoint)),
+		      let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return [:] }
+		var sizes: [String: Int64] = [:]
+		for name in names where name.hasSuffix(".ithmb") {
+			let path = (dir as NSString).appendingPathComponent(name)
+			if let size = FileManager.default.stat(path)?.size { sizes[path] = size }
+		}
+		return sizes
+	}
+
+	/// Sets the cover art files back to their sizes before a save that failed: it left the
+	/// covers it was writing in them, the last one cut short. libgpod only tidies a file that
+	/// holds a whole number of covers, so it would never tidy those files again.
+	private static func restoreArtwork(_ mountpoint: String, before: [String: Int64]) {
+		for (path, size) in artworkSizes(mountpoint) {
+			if let was = before[path] {
+				if was != size { truncate(path, off_t(was)) }
+			} else {
+				unlink(path)
+			}
+		}
 	}
 
 	/// Waits until everything written to the iPod is on it, not just handed to the OS.
@@ -387,6 +488,46 @@ public enum Ipod {
 		return nil
 	}
 
+	/// What one cover takes on the iPod: libgpod writes it in each size the model shows, at 16
+	/// bits a pixel. The sizes are libgpod 0.8.3's own (itdb_device.c), which it doesn't make public.
+	private static func coverBytes(_ generation: Itdb_IpodGeneration) -> Int64 {
+		switch generation {
+		case ITDB_IPOD_GENERATION_PHOTO:
+			2 * (56 * 56 + 140 * 140)
+		case ITDB_IPOD_GENERATION_NANO_1, ITDB_IPOD_GENERATION_NANO_2:
+			2 * (42 * 42 + 100 * 100)
+		case ITDB_IPOD_GENERATION_VIDEO_1, ITDB_IPOD_GENERATION_VIDEO_2:
+			2 * (100 * 100 + 200 * 200)
+		case ITDB_IPOD_GENERATION_NANO_3, ITDB_IPOD_GENERATION_CLASSIC_1, ITDB_IPOD_GENERATION_CLASSIC_2, ITDB_IPOD_GENERATION_CLASSIC_3:
+			2 * (56 * 56 + 128 * 128 + 128 * 128 + 320 * 320)
+		case ITDB_IPOD_GENERATION_NANO_4:
+			2 * (128 * 128 + 128 * 128 + 240 * 240 + 50 * 50 + 80 * 80 + 240 * 240)
+		case ITDB_IPOD_GENERATION_NANO_5:
+			2 * (128 * 128 + 80 * 80 + 240 * 240 + 50 * 50)
+		default:
+			0
+		}
+	}
+
+	/// Whether an album's tracks share one cover (libgpod's "sparse artwork"), or each keeps
+	/// a copy of its own, as on older models.
+	private static func sharesCovers(_ generation: Itdb_IpodGeneration) -> Bool {
+		switch generation {
+		case ITDB_IPOD_GENERATION_NANO_3, ITDB_IPOD_GENERATION_NANO_4, ITDB_IPOD_GENERATION_NANO_5,
+		     ITDB_IPOD_GENERATION_CLASSIC_1, ITDB_IPOD_GENERATION_CLASSIC_2, ITDB_IPOD_GENERATION_CLASSIC_3:
+			true
+		default:
+			false
+		}
+	}
+
+	/// The database files a save writes anew, each beside the old one until it replaces it.
+	private static func databaseBytes(_ mountpoint: String) -> Int64 {
+		[itdb_get_itunesdb_path(mountpoint), itdb_get_itunescdb_path(mountpoint), itdb_get_artworkdb_path(mountpoint)]
+			.compactMap { takeString($0) }
+			.reduce(0) { $0 + (FileManager.default.stat($1)?.size ?? 0) }
+	}
+
 	private static func sysinfo(_ device: OpaquePointer, _ field: String) -> String? {
 		guard let value = takeString(itdb_device_get_sysinfo(device, field)), !value.isEmpty else { return nil }
 		return value
@@ -412,7 +553,8 @@ public enum Ipod {
 			lastPlayed: Double(t.time_played),
 			bookmarkMs: Int(t.bookmark_time),
 			markUnplayed: Int(t.mark_unplayed),
-			podcastURL: string(t.podcasturl)
+			podcastURL: string(t.podcasturl),
+			hasArtwork: itdb_track_has_thumbnails(track) != 0
 		)
 	}
 

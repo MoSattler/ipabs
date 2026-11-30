@@ -489,8 +489,7 @@ public final class Engine {
 		let outcome: Syncer.Outcome
 		do {
 			outcome = try await Syncer.run(plan, Syncer.Context(
-				mountpoint: mountpoint,
-				freeBytes: ipod.info.freeBytes,
+				ipod: ipod.info,
 				record: record,
 				converter: converter,
 				artDir: ipod.info.supportsArtwork ? paths.cache.appendingPathComponent("covers") : nil,

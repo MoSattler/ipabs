@@ -14,8 +14,7 @@ enum Syncer {
 	}
 
 	struct Context {
-		var mountpoint: String
-		var freeBytes: Int64
+		var ipod: IpodInfo
 		var record: DeviceRecord
 		var converter: Converter?
 		/// Where covers are kept; nil for an iPod that can't show them.
@@ -57,12 +56,16 @@ enum Syncer {
 			}
 		}
 
-		let bytes = prepared.reduce(Int64(0)) { $0 + (FileManager.default.stat($1.addition.file)?.size ?? 0) }
-		let room = context.freeBytes + plan.removeBytes - Planner.reserveBytes
-		if bytes > room { throw UserError("It doesn't fit on the iPod: it's \(formatBytes(bytes - room)) too much.") }
+		let incoming = prepared.map {
+			Space.Incoming(bytes: FileManager.default.stat($0.addition.file)?.size ?? 0, album: $0.addition.album, cover: $0.addition.artwork)
+		}
+		let shortfall = Space.shortfall(context.ipod, incoming, removed: plan.removes.map(\.track.size))
+		if shortfall > 0 { throw UserError("It doesn't fit on the iPod: it's \(formatBytes(shortfall)) too much.") }
+		// Copying stops while this much is still free, for saving the database.
+		let reserve = Space.saveBytes(context.ipod, incoming)
 
 		var record = context.record
-		let mountpoint = context.mountpoint
+		let mountpoint = context.ipod.mountpoint
 		if !prepared.isEmpty || !plan.removes.isEmpty || !plan.updates.isEmpty || !plan.playlists.isEmpty || !plan.removePlaylists.isEmpty {
 			var changes = IpodChanges()
 			changes.adds = prepared.map(\.addition)
@@ -79,7 +82,7 @@ enum Syncer {
 			changes.removePlaylists = plan.removePlaylists
 			let progress = context.progress
 			let result = try await IpodQueue.run { [changes] in
-				try Ipod.apply(changes, at: mountpoint) { done, total, _ in progress(done < total ? .copying : .writing, done, total) }
+				try Ipod.apply(changes, at: mountpoint, reserveBytes: reserve) { done, total, _ in progress(done < total ? .copying : .writing, done, total) }
 			}
 
 			let now = Date().timeIntervalSince1970 * 1000

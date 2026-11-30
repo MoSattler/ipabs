@@ -95,9 +95,6 @@ struct Plan {
 /// - Tracks another app put on the iPod are matched by their tags, so they aren't copied
 ///   a second time.
 enum Planner {
-	/// Room kept free on the iPod, for its own files.
-	static let reserveBytes: Int64 = 50_000_000
-
 	/// What goes on the iPod comes from these: each kind from the source chosen for it, of
 	/// the sources that answered.
 	static func library(_ catalogs: [SourceName: Catalog], settings: Settings) -> Catalog {
