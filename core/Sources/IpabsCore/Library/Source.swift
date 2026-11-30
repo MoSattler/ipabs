@@ -10,6 +10,8 @@ public protocol Source: Actor {
 	func refresh() async throws
 	/// Local files holding an item's audio, in playing order: its own files, or downloads of them.
 	func files(for item: SourceItem) async throws -> [String]
+	/// Deletes what `files(for:)` downloaded for an item, once it's on the iPod. A folder's own files stay.
+	func discard(_ item: SourceItem) async
 	/// The item's cover as an image file in `dir`, or nil when it has none.
 	func artwork(for item: SourceItem, in dir: URL) async -> String?
 	/// Whether it keeps where you are in books and episodes.
@@ -21,6 +23,7 @@ public protocol Source: Actor {
 }
 
 extension Source {
+	public func discard(_ item: SourceItem) async {}
 	public nonisolated var keepsProgress: Bool { false }
 	public func saveProgress(_ spot: Spot, for item: SourceItem) async throws {}
 	public nonisolated var takesPlays: Bool { false }

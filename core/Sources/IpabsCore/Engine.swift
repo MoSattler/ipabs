@@ -55,9 +55,11 @@ public struct SyncProgress: Equatable, Sendable {
 	/// The steps this sync takes, in order.
 	public var steps: [Step]
 	public var step: Step
-	/// Getting files ready (downloads, conversions) before copying them.
-	public var preparing = false
-	/// How many of how many, while preparing and copying.
+	public enum Doing: Equatable, Sendable { case downloading, converting, copying }
+	/// What's happening to the item being copied, and its title.
+	public var doing: Doing?
+	public var item: String?
+	/// How many items are done, of how many.
 	public var done = 0
 	public var total = 0
 	/// Plays sent.
@@ -531,6 +533,7 @@ public final class Engine {
 				converter: converter,
 				artDir: ipod.info.supportsArtwork ? paths.cache.appendingPathComponent("covers") : nil,
 				sources: sources,
+				cacheDir: paths.cache,
 				progress: { [weak self] stage, done, total in Task { @MainActor in self?.report(stage, done, total) } }
 			))
 		} catch {
@@ -577,14 +580,21 @@ public final class Engine {
 	private func report(_ stage: Syncer.Stage, _ done: Int, _ total: Int) {
 		guard case .syncing(var progress) = activity, progress.step == .copying || progress.step == .writing else { return }
 		switch stage {
-		case .preparing, .copying:
+		case .downloading(let title), .converting(let title), .copying(let title):
 			// Progress reports can arrive late: they never move a sync back a step.
 			guard progress.step == .copying else { return }
-			progress.preparing = stage == .preparing
+			progress.doing = switch stage {
+			case .downloading: .downloading
+			case .converting: .converting
+			default: .copying
+			}
+			progress.item = title
 			progress.done = done
 			progress.total = total
 		case .writing:
 			progress.step = .writing
+			progress.doing = nil
+			progress.item = nil
 		}
 		activity = .syncing(progress)
 	}

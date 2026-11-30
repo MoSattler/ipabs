@@ -476,7 +476,20 @@ public actor AudiobookshelfSource: Source {
 		ext.isEmpty || ext.hasPrefix(".") ? ino + ext : "\(ino).\(ext)"
 	}
 
-	/// Downloads an item's files once, into the cache. A book changed on the server is downloaded again.
+	public func discard(_ item: SourceItem) async {
+		switch item {
+		case .audiobook(let book):
+			try? FileManager.default.removeItem(at: cacheDir.appendingPathComponent("books/\(book.path)"))
+		case .podcast(_, let episode):
+			if let where_ = episodeFiles[episode.id] {
+				try? FileManager.default.removeItem(at: cacheDir.appendingPathComponent("podcasts/\(where_.item)/\(Self.fileName(where_.episode, where_.ext))"))
+			}
+		case .music:
+			break
+		}
+	}
+
+	/// Downloads an item's files into the cache, until it's on the iPod. A book changed on the server is downloaded again.
 	public func files(for item: SourceItem) async throws -> [String] {
 		switch item {
 		case .podcast(_, let episode):

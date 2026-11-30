@@ -356,6 +356,13 @@ struct SyncingView: View {
 					.foregroundStyle(state == .waiting ? Palette.muted : Palette.ink)
 				if state == .current, step == .copying, progress.total > 0 {
 					ProgressBar(fraction: Double(progress.done) / Double(progress.total))
+					if let doing = progress.doing, let item = progress.item {
+						Text("\(doing == .downloading ? "Downloading" : doing == .converting ? "Converting" : "Copying") \(item)")
+							.font(.system(size: 12.5))
+							.foregroundStyle(Palette.muted)
+							.lineLimit(1)
+							.truncationMode(.middle)
+					}
 				}
 			}
 			Spacer(minLength: 0)
@@ -376,7 +383,6 @@ struct SyncingView: View {
 			case .done: "Copied"
 			case .waiting: "Copying"
 			case .current where progress.total == 0: "Copying"
-			case .current where progress.preparing: "Getting \(min(progress.done + 1, progress.total)) of \(progress.total) ready"
 			case .current: "Copying \(progress.done) of \(progress.total)"
 			}
 		case .writing: "Writing to the iPod"
