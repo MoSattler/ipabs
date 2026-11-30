@@ -10,3 +10,6 @@ native/build/
 .DS_Store
 .cottontail-tmp/
 .claude/worktrees/
+
+# Notes and screenshots of other apps, kept out of the repo
+research/

@@ -2,7 +2,7 @@
 
 **ipabs** (working name) is a desktop app that syncs **music, audiobooks and podcasts** to classic iPods. It starts with local files and podcast feeds, and grows through **plugins** that connect it to servers such as Audiobookshelf and Navidrome, ideally syncing listening progress back to them.
 
-The closest existing app is PodCenter, a Mac-only paid app with no server sources or plugins. See [research/podcenter](../research/podcenter/README.md).
+The closest existing app is PodCenter, a Mac-only paid app with no server sources or plugins.
 
 First-look design (five screens: iPod overview, Audiobooks, Podcasts, Review before sync, Sources & plugins): [design canvas](https://claude.ai/artifact/2e2FwNhTokqkSrUrfuFs3L).
 
