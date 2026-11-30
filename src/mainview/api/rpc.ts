@@ -3,7 +3,18 @@ import type { AppRPC, Pushes } from "../../shared/rpc";
 import type { Api } from "./index";
 
 /** Requests that wait on the user (a picker) or on slow work (a sync, a feed), so they must not time out. */
-const NO_TIMEOUT = new Set(["addFolder", "importOpml", "runSync", "followShow", "refreshShows", "rescan", "searchPodcasts"]);
+const NO_TIMEOUT = new Set([
+	"addFolder",
+	"importOpml",
+	"runSync",
+	"followShow",
+	"refreshShows",
+	"rescan",
+	"searchPodcasts",
+	"connectPlugin",
+	"disconnectPlugin",
+	"refreshPlugin",
+]);
 
 export function createRpcApi(): Api {
 	const handlers: { [K in keyof Pushes]?: (payload: Pushes[K]) => void } = {};

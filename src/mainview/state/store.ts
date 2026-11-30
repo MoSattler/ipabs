@@ -31,6 +31,7 @@ const app = createStore<AppState>({
 	albums: [],
 	books: [],
 	shows: [],
+	plugins: [],
 	plan: null,
 	sync: null,
 	tools: { ffmpeg: true, helper: true },

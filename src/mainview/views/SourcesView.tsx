@@ -1,5 +1,6 @@
 import { api } from "../api";
 import { Icon } from "../components/Icon";
+import { PluginCard } from "../components/PluginCard";
 import { lastPart, plural } from "../format";
 import { useApp } from "../state/store";
 
@@ -65,14 +66,15 @@ export function SourcesView() {
 	const musicFolders = useApp((s) => s.musicFolders);
 	const audiobookFolders = useApp((s) => s.audiobookFolders);
 	const shows = useApp((s) => s.shows);
+	const plugins = useApp((s) => s.plugins);
 	const tools = useApp((s) => s.tools);
 
 	return (
 		<div className="page">
 			<header className="page-head">
 				<div>
-					<h1>Folders &amp; feeds</h1>
-					<p>Where your music, audiobooks and podcasts come from. Files stay where they are.</p>
+					<h1>Sources &amp; plugins</h1>
+					<p>Where your music, audiobooks and podcasts come from. Files in folders stay where they are.</p>
 				</div>
 			</header>
 
@@ -118,11 +120,26 @@ export function SourcesView() {
 				</section>
 			</div>
 
-			<section className="card" style={{ borderStyle: "dashed", background: "transparent" }}>
-				<h2>Plugins come next</h2>
-				<p className="muted" style={{ margin: "4px 0 0" }}>
-					Audiobookshelf and Navidrome will connect here, with listening progress synced back. See docs/goals.md.
-				</p>
+			<section aria-labelledby="plugins-title" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+				<div>
+					<h2 id="plugins-title" style={{ fontFamily: "var(--display)", fontSize: 20 }}>
+						Plugins
+					</h2>
+					<p className="small muted" style={{ margin: "2px 0 0" }}>
+						A plugin connects a server, lists what it has and downloads what you pick. Passwords and tokens are kept in the system keychain.
+					</p>
+				</div>
+				{plugins.length === 0 ? (
+					<p className="muted" style={{ margin: 0 }}>
+						No plugins are installed yet.
+					</p>
+				) : (
+					<div className="grid">
+						{plugins.map((plugin) => (
+							<PluginCard key={plugin.id} plugin={plugin} />
+						))}
+					</div>
+				)}
 			</section>
 		</div>
 	);

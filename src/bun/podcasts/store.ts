@@ -1,9 +1,13 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { extname, join } from "node:path";
 import type { Episode, KeepRule, Show } from "../../shared/model";
+import { download } from "../download";
 import { shortHash } from "../ids";
 import { readJson, writeJson } from "../json-file";
-import { download, type FeedEpisode, fetchFeed } from "./feeds";
+import { FEEDS, type Listening, type Source, type SourceItem } from "../plugins/source";
+import { showArtwork } from "../sync/artwork";
+import type { Library } from "../sync/planner";
+import { type FeedEpisode, fetchFeed } from "./feeds";
 
 export type StoredEpisode = FeedEpisode & {
 	picked: boolean;
@@ -13,6 +17,8 @@ export type StoredEpisode = FeedEpisode & {
 
 export type StoredShow = {
 	id: string;
+	/** The id of the source it comes from. */
+	source: string;
 	feedUrl: string;
 	title: string;
 	author: string;
@@ -47,19 +53,42 @@ export function wantedEpisodeIds(show: StoredShow): Set<string> {
 	return wanted;
 }
 
-/** The shows the user follows, their episodes and what's downloaded. Kept in one JSON file. */
-export class PodcastStore {
+/**
+ * The podcast feeds the user follows, their episodes and what's downloaded: a
+ * built-in source. Kept in one JSON file.
+ */
+export class PodcastStore implements Source {
+	readonly id = FEEDS;
 	private shows: StoredShow[];
 
 	constructor(
 		private readonly path: string,
 		private readonly downloadsDir: string,
 	) {
-		this.shows = readJson<StoredShow[]>(path, []);
+		// Shows saved before shows named their source.
+		this.shows = readJson<StoredShow[]>(path, []).map((show) => ({ ...show, source: show.source ?? FEEDS }));
 	}
 
 	all(): StoredShow[] {
 		return this.shows;
+	}
+
+	catalog(): Library {
+		return { tracks: [], books: [], shows: this.shows };
+	}
+
+	async files(item: SourceItem): Promise<string[]> {
+		if (item.kind !== "podcast") throw new Error("Podcast feeds only hold episodes.");
+		return [await this.downloadEpisode(item.show, item.episode)];
+	}
+
+	artwork(item: SourceItem, artDir: string): Promise<string | null> {
+		if (item.kind !== "podcast") return Promise.resolve(null);
+		return showArtwork(item.show.artworkUrl, artDir, `show-${item.show.id}`);
+	}
+
+	saveListening(item: SourceItem, listening: Listening) {
+		if (item.kind === "podcast") this.updateEpisode(item.episode.id, listening);
 	}
 
 	episodeFile(episode: FeedEpisode, showId: string): string {
@@ -94,6 +123,7 @@ export class PodcastStore {
 		const feed = await fetchFeed(feedUrl);
 		const show: StoredShow = {
 			id: shortHash(feedUrl),
+			source: FEEDS,
 			feedUrl,
 			title: feed.title,
 			author: feed.author,

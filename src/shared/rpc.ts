@@ -29,6 +29,16 @@ export type Requests = {
 	refreshDevice: Req<{}>;
 	ejectDevice: Req<{}>;
 	selectDevice: Req<{ mountpoint: string }>;
+	/**
+	 * Tries a plugin's settings on its server, saves them and brings its items
+	 * in. A secret left empty keeps the saved one. Rejects with a message for
+	 * the user when the settings don't work.
+	 */
+	connectPlugin: Req<{ id: string; values: Record<string, string> }>;
+	/** Forgets a plugin's settings and downloads. What it put on the iPod stays. */
+	disconnectPlugin: Req<{ id: string }>;
+	/** Reads a plugin's server again. */
+	refreshPlugin: Req<{ id: string }>;
 };
 
 /** One-way messages the main process pushes to the UI. */

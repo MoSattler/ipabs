@@ -137,6 +137,33 @@ export type SyncProgress = {
 
 export type Toast = { id: number; text: string; sub?: string };
 
+/** A setting a plugin asks for. Secret values are kept in the system keychain and never sent to the UI. */
+export type PluginField = {
+	key: string;
+	label: string;
+	kind: "text" | "url" | "secret";
+	placeholder?: string;
+	/** Where to find the value, in a few words. */
+	help?: string;
+};
+
+export type PluginInfo = {
+	id: string;
+	name: string;
+	description: string;
+	kinds: Kind[];
+	fields: PluginField[];
+	/** What was entered last time, without the secrets. */
+	values: Record<string, string>;
+	/** Off until it's connected. Connecting while it reads the server; an error when that failed. */
+	state: "off" | "connecting" | "connected" | "error";
+	/** Who it signs in as, such as "mo on abs.example.com". */
+	account: string | null;
+	error: string | null;
+	/** How many items it brings now. */
+	items: { music: number; audiobook: number; podcast: number };
+};
+
 export type AppState = {
 	platform: Platform;
 	ready: boolean;
@@ -149,6 +176,7 @@ export type AppState = {
 	albums: Album[];
 	books: Book[];
 	shows: Show[];
+	plugins: PluginInfo[];
 	plan: SyncPlan | null;
 	sync: SyncProgress | null;
 	tools: { ffmpeg: boolean; helper: boolean };

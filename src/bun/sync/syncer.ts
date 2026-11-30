@@ -1,17 +1,17 @@
 import { statSync } from "node:fs";
-import { dirname, extname } from "node:path";
+import { extname } from "node:path";
 import type { SyncProgress } from "../../shared/model";
 import { type DeviceRecord, writeDeviceRecord } from "../ipod/device-file";
 import type { AddSpec, IpodHelper } from "../ipod/helper";
-import type { PodcastStore } from "../podcasts/store";
-import { findArtwork, showArtwork } from "./artwork";
+import type { Source, SourceItem } from "../plugins/source";
 import type { Converter } from "./convert";
 import type { AddItem, Plan } from "./planner";
 
 export type SyncContext = {
 	helper: IpodHelper;
 	converter: Converter;
-	podcasts: PodcastStore;
+	/** The source each item comes from, by id: it delivers the files and covers. */
+	sourceOf: (id: string) => Source | undefined;
 	artDir: string;
 	planPath: string;
 	mountpoint: string;
@@ -34,14 +34,27 @@ function filetypeOf(path: string, codec?: string): string {
 
 const kbps = (bytes: number, durationMs: number) => (durationMs > 0 ? Math.round((bytes * 8) / durationMs) : 128);
 
-/** Gets one item's file ready to copy: downloads, converts or merges it. */
+function itemOf(add: AddItem): { item: SourceItem; source: string } {
+	if (add.kind === "music") return { item: { kind: "music", track: add.track }, source: add.track.source };
+	if (add.kind === "audiobook") return { item: { kind: "audiobook", book: add.book }, source: add.book.source };
+	return { item: { kind: "podcast", show: add.show, episode: add.episode }, source: add.show.source };
+}
+
+/** Gets one item's file ready to copy: has its source deliver it, then converts or merges it. */
 async function prepare(add: AddItem, ctx: SyncContext): Promise<AddSpec> {
+	const { item, source: sourceId } = itemOf(add);
+	const source = ctx.sourceOf(sourceId);
+	if (!source) throw new Error("Its source isn't connected.");
+	const files = await source.files(item);
+	// Art is a nice extra: an item without it still goes on the iPod.
+	const artwork = (await source.artwork(item, ctx.artDir).catch(() => null)) ?? undefined;
+
 	if (add.kind === "music") {
 		const { track, decision } = add;
 		const file =
 			decision.action === "convert"
-				? await ctx.converter.convert(track.path, `${track.size}:${track.mtimeMs}`, decision, false, track.channels)
-				: track.path;
+				? await ctx.converter.convert(files[0], `${track.size}:${track.mtimeMs}`, decision, false, track.channels)
+				: files[0];
 		const size = statSync(file).size;
 		return {
 			file,
@@ -63,17 +76,17 @@ async function prepare(add: AddItem, ctx: SyncContext): Promise<AddSpec> {
 			bitrate: decision.action === "convert" ? kbps(size, track.durationMs) : track.bitrate || kbps(size, track.durationMs),
 			sampleRate: decision.action === "convert" && decision.sampleRate ? decision.sampleRate : track.sampleRate,
 			compilation: track.compilation,
-			artwork: (await findArtwork([track.path], dirname(track.path), ctx.artDir, track.albumId.replace(":", "-"))) ?? undefined,
+			artwork,
 		};
 	}
 
 	if (add.kind === "audiobook") {
 		const { book, decision } = add;
-		let file = book.files[0];
+		let file = files[0];
 		let chapters = book.chapters;
 		let durationMs = book.durationMs;
 		if (add.merge) {
-			const merged = await ctx.converter.mergeBook(book.files, {
+			const merged = await ctx.converter.mergeBook(files, {
 				title: book.title,
 				author: book.author,
 				signature: book.signature,
@@ -100,12 +113,12 @@ async function prepare(add: AddItem, ctx: SyncContext): Promise<AddSpec> {
 			bitrate: kbps(size, durationMs),
 			sampleRate: book.audio.sampleRate,
 			chapters,
-			artwork: (await findArtwork(book.files, dirname(book.files[0]), ctx.artDir, `book-${book.id}`)) ?? undefined,
+			artwork,
 		};
 	}
 
 	const { show, episode } = add;
-	const file = await ctx.podcasts.downloadEpisode(show, episode);
+	const file = files[0];
 	const size = statSync(file).size;
 	const durationMs = episode.durationMs || (await ctx.converter.durationMs(file));
 	return {
@@ -126,7 +139,7 @@ async function prepare(add: AddItem, ctx: SyncContext): Promise<AddSpec> {
 		releasedAt: Math.round(episode.publishedAt / 1000),
 		played: episode.played,
 		bookmarkMs: episode.positionMs,
-		artwork: (await showArtwork(show.artworkUrl, ctx.artDir, `show-${show.id}`)) ?? undefined,
+		artwork,
 	};
 }
 
