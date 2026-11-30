@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.1](https://github.com/MoSattler/ipabs/compare/v0.6.0...v0.6.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* keep the menu-bar panel under its icon ([24c05e8](https://github.com/MoSattler/ipabs/commit/24c05e8af85f11844550fb7e7f2d243da43dd541))
+* keep the menu-bar panel under its icon ([d7aec6a](https://github.com/MoSattler/ipabs/commit/d7aec6a06ec594f40fbc0333aaf3f5fa27ab8a7d))
+
 ## [0.6.0](https://github.com/MoSattler/ipabs/compare/v0.5.0...v0.6.0) (2026-11-30)
 
 
