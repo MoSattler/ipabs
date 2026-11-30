@@ -55,13 +55,26 @@ public struct SyncProgress: Equatable, Sendable {
 	/// The steps this sync takes, in order.
 	public var steps: [Step]
 	public var step: Step
-	public enum Doing: Equatable, Sendable { case downloading, converting, copying }
-	/// What's happening to the item being copied, and its title.
-	public var doing: Doing?
-	public var item: String?
-	/// How many items are done, of how many.
+	/// The stages each item goes through. They run at once, each on its own item.
+	public enum Doing: Hashable, Sendable { case downloading, converting, copying }
+	/// How far an item has got: bytes while it downloads or copies, how much of its length while it converts.
+	public enum ItemProgress: Equatable, Sendable {
+		case bytes(Int64, of: Int64)
+		case fraction(Double)
+	}
+	/// The item a stage is working on.
+	public struct Lane: Equatable, Sendable {
+		public var item: String
+		/// Which item, from 0.
+		public var index: Int
+		public var progress: ItemProgress?
+	}
+	public var lanes: [Doing: Lane] = [:]
+	/// How many items are copied, of how many, and how many are downloaded and ready to copy.
 	public var done = 0
 	public var total = 0
+	public var downloaded = 0
+	public var ready = 0
 	/// Plays sent.
 	public var plays = 0
 	/// The user stopped it: it ends after the item it's on.
@@ -627,24 +640,29 @@ public final class Engine {
 		if case .syncing(let progress) = activity { progress.stopping } else { false }
 	}
 
-	private func report(_ stage: Syncer.Stage, _ done: Int, _ total: Int) {
+	private func report(_ stage: Syncer.Stage, _ index: Int, _ total: Int) {
 		guard case .syncing(var progress) = activity, progress.step == .copying || progress.step == .writing else { return }
 		switch stage {
-		case .downloading(let title), .converting(let title), .copying(let title):
+		case .started(let doing, let title):
 			// Progress reports can arrive late: they never move a sync back a step.
 			guard progress.step == .copying else { return }
-			progress.doing = switch stage {
-			case .downloading: .downloading
-			case .converting: .converting
-			default: .copying
+			progress.lanes[doing] = SyncProgress.Lane(item: title, index: index)
+			progress.total = total
+		case .advanced(let doing, let along):
+			// Only for the item the stage is on now: a late report about the one before is dropped.
+			guard progress.step == .copying, progress.lanes[doing]?.index == index else { return }
+			progress.lanes[doing]?.progress = along
+		case .finished(let doing):
+			if progress.lanes[doing]?.index == index { progress.lanes[doing] = nil }
+			switch doing {
+			case .downloading: progress.downloaded = max(progress.downloaded, index + 1)
+			case .converting: progress.ready = max(progress.ready, index + 1)
+			case .copying: progress.done = max(progress.done, index + 1)
 			}
-			progress.item = title
-			progress.done = done
 			progress.total = total
 		case .writing:
 			progress.step = .writing
-			progress.doing = nil
-			progress.item = nil
+			progress.lanes = [:]
 		}
 		activity = .syncing(progress)
 	}

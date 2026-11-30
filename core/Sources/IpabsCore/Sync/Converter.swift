@@ -46,15 +46,16 @@ struct Converter: Sendable {
 		return ["-c:a", "aac", "-b:a", "\(kbps)k", "-aac_pns", "0"]
 	}
 
-	/// Converts one file as decided. Returns the converted file's path.
-	func convert(_ source: String, signature: String, codec: Decision.Codec, sampleRate: Int?, downmix: Bool, spoken: Bool, channels: Int) async throws -> String {
+	/// Converts one file as decided. Returns the converted file's path. `progress` hears how many
+	/// seconds of it are done.
+	func convert(_ source: String, signature: String, codec: Decision.Codec, sampleRate: Int?, downmix: Bool, spoken: Bool, channels: Int, progress: (@Sendable (Double) -> Void)? = nil) async throws -> String {
 		let out = cacheDir.appendingPathComponent("\(shortHash("\(source)|\(signature)|\(codec)|\(sampleRate ?? 0)|\(downmix)|\(spoken)")).m4a").path
 		if FileManager.default.fileExists(atPath: out) { return out }
 		var output: [String] = []
 		if let sampleRate { output += ["-ar", String(sampleRate)] }
 		if downmix { output += ["-ac", "2"] }
 		output += codec == .alac ? ["-c:a", "alac", "-sample_fmt", "s16p"] : aacArguments(aacBitrate(spoken: spoken, channels: downmix ? 2 : channels))
-		try await encode(input: ["-i", source, "-map", "0:a:0", "-map_metadata", "0", "-vn"], output: output, to: out)
+		try await encode(input: ["-i", source, "-map", "0:a:0", "-map_metadata", "0", "-vn"], output: output, to: out, progress: progress)
 		return out
 	}
 
@@ -67,8 +68,8 @@ struct Converter: Sendable {
 	}
 
 	/// Joins a book's files into one .m4b. Its chapters are the ones its source knows
-	/// (Audiobookshelf has them), or else one per file.
-	func mergeBook(_ files: [String], title: String, author: String, signature: String, channels: Int, fileTitles: [String], known: [Chapter]) async throws -> MergedBook {
+	/// (Audiobookshelf has them), or else one per file. `progress` hears how many seconds of it are done.
+	func mergeBook(_ files: [String], title: String, author: String, signature: String, channels: Int, fileTitles: [String], known: [Chapter], progress: (@Sendable (Double) -> Void)? = nil) async throws -> MergedBook {
 		let out = cacheDir.appendingPathComponent("\(shortHash("\(files.joined(separator: "|"))|\(signature)")).m4b").path
 		var perFile: [Chapter] = []
 		var start = 0
@@ -95,16 +96,26 @@ struct Converter: Sendable {
 		try await encode(
 			input: ["-f", "concat", "-safe", "0", "-i", list.path, "-i", metadata.path],
 			output: ["-map", "0:a", "-map_metadata", "1", "-map_chapters", "1", "-vn"] + aacArguments(aacBitrate(spoken: true, channels: channels)),
-			to: out
+			to: out,
+			progress: progress
 		)
 		return MergedBook(path: out, chapters: chapters, durationMs: start)
 	}
 
-	private func encode(input: [String], output: [String], to out: String) async throws {
+	private func encode(input: [String], output: [String], to out: String, progress: (@Sendable (Double) -> Void)?) async throws {
 		try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
 		let temp = out + ".part"
 		defer { try? FileManager.default.removeItem(atPath: temp) }
-		_ = try await Shell.run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y"] + input + output + ["-f", "ipod", "-movflags", "+faststart", temp])
+		// With someone listening, ffmpeg prints how far it is, as "out_time_us=…" lines.
+		var report: [String] = []
+		var onLine: (@Sendable (String) -> Void)?
+		if let progress {
+			report = ["-progress", "pipe:1", "-nostats"]
+			onLine = { line in
+				if line.hasPrefix("out_time_us="), let microseconds = Double(line.dropFirst("out_time_us=".count)) { progress(microseconds / 1_000_000) }
+			}
+		}
+		_ = try await Shell.run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y"] + report + input + output + ["-f", "ipod", "-movflags", "+faststart", temp], onLine: onLine)
 		try? FileManager.default.removeItem(atPath: out)
 		try FileManager.default.moveItem(atPath: temp, toPath: out)
 	}

@@ -454,15 +454,23 @@ struct ArcSpinner: View {
 	}
 }
 
-/// How far a step has got.
+/// How far a step has got, and fainter behind it, how far the work ahead of it has.
 struct ProgressBar: View {
 	let fraction: Double
+	/// Each drawn fainter than the one after it.
+	var ahead: [Double] = []
 
 	var body: some View {
 		GeometryReader { geometry in
 			Capsule().fill(Palette.line)
 				.overlay(alignment: .leading) {
-					Capsule().fill(Palette.accent).frame(width: geometry.size.width * min(max(fraction, 0), 1))
+					ZStack(alignment: .leading) {
+						ForEach(Array(ahead.enumerated()), id: \.offset) { index, part in
+							Capsule().fill(Palette.accent.opacity(0.18 * Double(index + 1)))
+								.frame(width: geometry.size.width * min(max(part, 0), 1))
+						}
+						Capsule().fill(Palette.accent).frame(width: geometry.size.width * min(max(fraction, 0), 1))
+					}
 				}
 		}
 		.frame(height: 5)

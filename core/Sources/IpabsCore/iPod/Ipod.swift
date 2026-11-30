@@ -671,7 +671,8 @@ public final class IpodSession: @unchecked Sendable {
 	}
 
 	/// Copies a track onto the iPod, as long as `reserve` bytes stay free for saving the database.
-	public func add(_ addition: IpodAddition, keepingFree reserve: Int64) -> Copy {
+	/// `progress` hears how many bytes of it are across, of how many.
+	public func add(_ addition: IpodAddition, keepingFree reserve: Int64, progress: ((Int64, Int64) -> Void)? = nil) -> Copy {
 		guard let size = FileManager.default.stat(addition.file)?.size else { return .failed("The file to copy is missing.") }
 		if !Ipod.leavesRoom(mountpoint, size, reserve) { return .full }
 		let track = Ipod.newTrack(addition)
@@ -682,11 +683,27 @@ public final class IpodSession: @unchecked Sendable {
 		if let artwork = addition.artwork, supportsArtwork { itdb_track_set_thumbnails(track, artwork) }
 
 		var error: UnsafeMutablePointer<GError>?
-		var copied = itdb_cp_track_to_ipod(track, addition.file, &error) != 0
+		var copied = false
+		var message = "Copying failed."
+		var noRoom = false
+		// libgpod's itdb_cp_track_to_ipod, in its three steps, with the copy itself here so it can tell how far it is.
+		if let dest = itdb_cp_get_dest_filename(track, nil, addition.file, &error) {
+			let failure = copyFile(addition.file, to: dest, size: size, progress: progress)
+			if failure == 0 {
+				copied = itdb_cp_finalize(track, nil, dest, &error) != nil
+				if !copied { unlink(dest) }
+			} else {
+				noRoom = failure == ENOSPC
+				message = "Copying failed: \(String(cString: strerror(failure)))."
+			}
+			g_free(dest)
+		}
 		let path = copied ? Ipod.takeString(itdb_filename_on_ipod(track)) : nil
-		var message = error.map { Ipod.string($0.pointee.message) ?? "Copying failed." } ?? "Copying failed."
-		let noRoom = error.map(Ipod.isNoSpace) ?? false
-		if let error { g_error_free(error) }
+		if let error {
+			message = Ipod.string(error.pointee.message) ?? message
+			if Ipod.isNoSpace(error) { noRoom = true }
+			g_error_free(error)
+		}
 		// The next file starts once this one is on the iPod, so progress keeps pace with the iPod.
 		if let path, case let status = cgpod_flush_file(path), status != 0 {
 			copied = false
@@ -763,4 +780,35 @@ public enum IpodQueue {
 			}
 		}
 	}
+}
+
+/// Copies a file in 4 MB blocks, as libgpod's itdb_cp does, telling `progress` how many bytes
+/// are across. Returns 0, or the errno it stopped at; what it wrote by then is deleted. It lives
+/// out here so `read` is the C library's, not Ipod's.
+private func copyFile(_ from: String, to: UnsafePointer<CChar>, size: Int64, progress: ((Int64, Int64) -> Void)?) -> Int32 {
+	let input = open(from, O_RDONLY)
+	guard input >= 0 else { return errno }
+	defer { close(input) }
+	let output = open(to, O_CREAT | O_WRONLY | O_TRUNC, 0o777)
+	guard output >= 0 else { return errno }
+	let block = 4 * 1024 * 1024
+	let buffer = UnsafeMutableRawPointer.allocate(byteCount: block, alignment: 16)
+	defer { buffer.deallocate() }
+	var failure: Int32 = 0
+	var across: Int64 = 0
+	while true {
+		let count = read(input, buffer, block)
+		if count < 0 { failure = errno; break }
+		if count == 0 { break }
+		let written = write(output, buffer, count)
+		if written != count {
+			failure = written < 0 ? errno : ENOSPC
+			break
+		}
+		across += Int64(count)
+		progress?(across, size)
+	}
+	if close(output) != 0, failure == 0 { failure = errno }
+	if failure != 0 { unlink(to) }
+	return failure
 }
