@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/MoSattler/ipabs/compare/v0.6.1...v0.7.0) (2026-11-30)
+
+
+### Features
+
+* sign and notarize the macOS app ([fca0346](https://github.com/MoSattler/ipabs/commit/fca0346890af3f5de4855e396e81ca0a68c2347d))
+
 ## [0.6.1](https://github.com/MoSattler/ipabs/compare/v0.6.0...v0.6.1) (2026-11-30)
 
 
