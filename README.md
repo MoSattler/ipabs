@@ -30,13 +30,13 @@ ipabs lives in the menu bar. Plug in the iPod and it syncs: what you listened to
 
 ## Install
 
-**macOS** (Apple Silicon, macOS 14 or newer). ipabs needs ffmpeg to convert music, and libgpod's libraries to write the iPod's database:
+**macOS** (Apple Silicon, macOS 14 or newer), with [Homebrew](https://brew.sh):
 
 ```bash
-brew install ffmpeg glib gdk-pixbuf libplist libxml2
+brew install --cask mosattler/tap/ipabs
 ```
 
-Download `macos-arm64-ipabs.dmg` from the [latest release](https://github.com/MoSattler/ipabs/releases/latest) and drag ipabs into Applications.
+This also installs ffmpeg, which converts music, and the libraries libgpod needs to write the iPod's database. `brew upgrade` gets each new version.
 
 Then plug in the iPod with disk use turned on (in Finder: select the iPod and tick "Enable disk use").
 

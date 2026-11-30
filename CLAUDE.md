@@ -38,7 +38,7 @@ Stack: Swift 6 (language mode 5), SwiftPM, SwiftUI in an AppKit status item and 
 
 - Commit messages follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `ci:`, `refactor:`, `test:`; `!` marks a breaking change). release-please reads them on `main` to pick the next version and write the changelog: only `feat` and `fix` release anything. PRs are merged with merge commits, so every commit on the branch counts, not just the PR title.
 - Never edit `version` in `package.json`, `CHANGELOG.md` or `.release-please-manifest.json`, and never push a version tag. Merging the release PR does all of it (`.github/workflows/release.yml`), and `mac/scripts/bundle.sh` reads the app's version from `package.json`.
-- How to install the download (the DMG, the Homebrew libraries and ffmpeg it needs) is `.github/release-notes.md`, which the workflow puts under every release's changelog.
+- ipabs installs only with Homebrew: `brew install --cask mosattler/tap/ipabs`, as `.github/release-notes.md` says under every release's changelog. The cask is `.github/homebrew/ipabs.rb`; each release fills in its version and checksum and pushes it to MoSattler/homebrew-tap with the deploy key in `HOMEBREW_TAP_DEPLOY_KEY` (`release` environment). Change the cask here, not in the tap.
 - A release is signed with a Developer ID and notarized (`mac/scripts/bundle.sh`, given `DEVELOPER_ID` and `NOTARY_*`), from secrets in the `release` environment, which only `main` can use (CONTRIBUTING.md). Other builds are signed ad hoc. Every build has the hardened runtime and `mac/Resources/ipabs.entitlements`, without which a signed app can't load Homebrew's libraries and dies at launch.
 
 ## Testing without an iPod

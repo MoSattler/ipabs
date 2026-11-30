@@ -1,9 +1,9 @@
 ## Install
 
-**macOS** (Apple Silicon, macOS 14 or newer). ipabs needs ffmpeg to convert music, and libgpod's libraries to write the iPod's database:
+**macOS** (Apple Silicon, macOS 14 or newer), with [Homebrew](https://brew.sh):
 
 ```bash
-brew install ffmpeg glib gdk-pixbuf libplist libxml2
+brew install --cask mosattler/tap/ipabs
 ```
 
-Download `macos-arm64-ipabs.dmg` below and drag ipabs into Applications. ipabs lives in the menu bar.
+This also installs ffmpeg, which converts music, and the libraries libgpod needs to write the iPod's database. `brew upgrade` gets each new version. ipabs lives in the menu bar.
