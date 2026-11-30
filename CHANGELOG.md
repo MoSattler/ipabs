@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.5.0](https://github.com/MoSattler/ipabs/compare/v0.4.0...v0.5.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* ipabs runs on macOS only for now, and it no longer follows podcast feeds itself: podcasts come from Audiobookshelf. Settings and sign-ins from 0.x aren't carried over. What 0.x put on an iPod is still recognised, and stays until its kind is set up again.
+
+### Features
+
+* rebuild ipabs as a menu-bar app in Swift ([b3450ee](https://github.com/MoSattler/ipabs/commit/b3450ee37bd38446c7798fa360acfcfee883b45b))
+
+
+### Bug Fixes
+
+* match the menu-bar popover to its design ([e2d5bfb](https://github.com/MoSattler/ipabs/commit/e2d5bfb6172c232caee041e86579233975a93556))
+* match the menu-bar popover to its design ([0126731](https://github.com/MoSattler/ipabs/commit/0126731918f4b0c51dcd991a2b407664c4f294c4))
+
 ## [0.4.0](https://github.com/MoSattler/ipabs/compare/v0.3.0...v0.4.0) (2026-11-30)
 
 
