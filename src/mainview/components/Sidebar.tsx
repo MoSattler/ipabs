@@ -1,23 +1,31 @@
-import { formatBytes, formatDay } from "../format";
+import { formatBytes, formatDay, plural } from "../format";
 import { go, type Page, useApp, useUi } from "../state/store";
 import { Icon, type IconName } from "./Icon";
 
-function Item({ page, icon, label, count }: { page: Page; icon: IconName; label: string; count?: string }) {
+/** How many of something a page holds, shown as a number in a badge and read out with its unit. */
+type Count = { value: number; one: string; many: string };
+
+function Item({ page, icon, label, count }: { page: Page; icon: IconName; label: string; count?: Count }) {
 	const current = useUi((ui) => ui.page);
 	return (
 		<button type="button" className="side-item" aria-current={current === page ? "page" : undefined} onClick={() => go(page)}>
 			<Icon name={icon} />
 			<span>{label}</span>
-			{count !== undefined && <span className="count">{count}</span>}
+			{count && count.value > 0 && (
+				<span className="count">
+					<span aria-hidden="true">{count.value.toLocaleString("en-GB")}</span>
+					<span className="sr-only">{plural(count.value, count.one, count.many)}</span>
+				</span>
+			)}
 		</button>
 	);
 }
 
 export function Sidebar() {
 	const device = useApp((s) => s.device);
-	const albums = useApp((s) => s.albums.length);
+	const tracks = useApp((s) => s.albums.reduce((sum, album) => sum + album.tracks, 0));
 	const books = useApp((s) => s.books.length);
-	const shows = useApp((s) => s.shows.length);
+	const episodes = useApp((s) => s.shows.reduce((sum, show) => sum + show.episodes.length, 0));
 	const sync = useApp((s) => s.sync);
 	const lastSync = useApp((s) => s.lastSync);
 	const current = useUi((ui) => ui.page);
@@ -51,9 +59,9 @@ export function Sidebar() {
 
 			<div className="side-group">
 				<p className="side-label">Library</p>
-				<Item page="music" icon="music" label="Music" count={albums ? `${albums} albums` : undefined} />
-				<Item page="audiobooks" icon="book" label="Audiobooks" count={books ? String(books) : undefined} />
-				<Item page="podcasts" icon="podcast" label="Podcasts" count={shows ? `${shows} shows` : undefined} />
+				<Item page="music" icon="music" label="Music" count={{ value: tracks, one: "track", many: "tracks" }} />
+				<Item page="audiobooks" icon="book" label="Audiobooks" count={{ value: books, one: "audiobook", many: "audiobooks" }} />
+				<Item page="podcasts" icon="podcast" label="Podcasts" count={{ value: episodes, one: "episode", many: "episodes" }} />
 			</div>
 
 			<div className="side-group">
