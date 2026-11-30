@@ -7,7 +7,7 @@ export type Caps = {
 	maxSampleRate: number;
 };
 
-/** From PodCenter's per-model table (research/podcenter/features.md). */
+/** From PodCenter's per-model table. */
 export function capsFor(generation: string | null): Caps {
 	const g = (generation ?? "").toLowerCase();
 	if (/regular \((1st|2nd)|shuffle \((1st|2nd)/.test(g)) return { alac: false, maxSampleRate: 48000 };

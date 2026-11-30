@@ -69,7 +69,6 @@ native/ipod-helper/    The C program that reads and writes the iPod's database t
 native/scripts/        Builds libgpod on macOS
 test/                  Tests (Bun's test runner)
 docs/                  The plan, and the README's screenshots
-research/              Notes on PodCenter, the closest existing app
 design/                Design boards
 electrobun.config.ts   App identity and how the bundle is assembled
 hutch.config.ts        Tasks and the pinned Electrobun version

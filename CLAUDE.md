@@ -1,6 +1,6 @@
 # ipabs
 
-Syncs music, audiobooks and podcasts to classic iPods (macOS and Linux). Goals: `docs/goals.md`. Research on PodCenter, the closest existing app, and the pitfalls it hit: `research/podcenter/` (read `changelog.md` before touching sync or the iPod database). First-look design: `design/first-look/`.
+Syncs music, audiobooks and podcasts to classic iPods (macOS and Linux). Goals: `docs/goals.md`. Research on PodCenter, the closest existing app, and the pitfalls it hit: `research/podcenter/` in the main checkout, which git ignores (read `changelog.md` before touching sync or the iPod database). First-look design: `design/first-look/`.
 
 Stack: Electrobun 2 (Bun main process + system webview), React 19, Vite 7, plain CSS. iPod database through libgpod, in a C helper.
 

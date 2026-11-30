@@ -115,4 +115,4 @@ hutch run install
 hutch run start
 ```
 
-Tasks, testing without an iPod, the code layout and how releases work are in [CONTRIBUTING.md](CONTRIBUTING.md). The plan is in [docs/goals.md](docs/goals.md), notes on PodCenter (the closest existing app) are in [research/](research/), and design boards are in [design/](design/first-look/README.md).
+Tasks, testing without an iPod, the code layout and how releases work are in [CONTRIBUTING.md](CONTRIBUTING.md). The plan is in [docs/goals.md](docs/goals.md), and design boards are in [design/](design/first-look/README.md).
