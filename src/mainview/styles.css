@@ -704,12 +704,6 @@ table.table {
 	border: 1px solid var(--warn-line);
 }
 
-.callout.info {
-	background: var(--accent-soft);
-	color: var(--accent-ink);
-	border-color: #d5e0f8;
-}
-
 .callout svg {
 	flex: none;
 	margin-top: 2px;
