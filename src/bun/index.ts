@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { BrowserView, BuildConfig, PATHS, Utils } from "electrobun/main";
+import Electrobun, { BrowserView, BuildConfig, PATHS, Utils } from "electrobun/main";
 import type { AppRPC } from "../shared/rpc";
 import { App } from "./app";
 import { connectSink, getState } from "./state";
@@ -38,14 +38,21 @@ const audioToolbox =
 		() => false,
 	));
 
-const app = new App({
-	dataDir,
-	cacheDir,
-	helper: existsSync(bundledHelper) ? bundledHelper : null,
-	ffmpeg,
-	ffprobe: findProgram("ffprobe"),
-	audioToolbox,
-});
+const app = new App(
+	{
+		dataDir,
+		cacheDir,
+		helper: existsSync(bundledHelper) ? bundledHelper : null,
+		ffmpeg,
+		ffprobe: findProgram("ffprobe"),
+		audioToolbox,
+	},
+	// Electrobun registers the app's ipabs:// links with macOS only, and single sign-on needs them.
+	{ openInBrowser: process.platform === "darwin" ? (url) => void Utils.openExternal(url) : undefined },
+);
+
+// Links the system hands the app, such as a server sending the browser back after a sign-in.
+Electrobun.events.on("open-url", (event) => app.openLink(event.data.url));
 
 async function pick(files: boolean, types = "*"): Promise<string | null> {
 	const [picked] = await Utils.openFileDialog({
@@ -89,6 +96,8 @@ const rpc = BrowserView.defineRPC<AppRPC>({
 			ejectDevice: () => app.ejectDevice(),
 			selectDevice: ({ mountpoint }) => app.selectDevice(mountpoint),
 			connectPlugin: ({ id, values }) => app.connectPlugin(id, values),
+			connectPluginWithBrowser: ({ id, values }) => app.connectPluginWithBrowser(id, values),
+			cancelBrowserSignIn: () => app.cancelBrowserSignIn(),
 			disconnectPlugin: ({ id }) => app.disconnectPlugin(id),
 			refreshPlugin: ({ id }) => app.refreshPlugin(id),
 		},

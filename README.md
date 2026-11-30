@@ -27,7 +27,7 @@ For macOS and Linux, with Audiobookshelf and Navidrome built in.
 - **Music, converted only when it has to be.** Pick albums from your music folders or a Navidrome server. MP3, AAC and Apple Lossless go on as they are. FLAC, WAV, Ogg and Opus are converted, FLAC to Apple Lossless where the iPod plays it. Hi-res audio is resampled and surround is mixed down to stereo.
 - **Audiobooks with chapters.** A book is one file, or a folder of files that's merged into one .m4b with a chapter per file. Books remember where you stopped and stay out of shuffle.
 - **Podcasts in the Podcasts menu.** Search Apple Podcasts, paste a feed address, import OPML, or bring them from Audiobookshelf. Each show keeps its newest unplayed episodes on the iPod, plus any you pick, and played ones can come off on their own.
-- **Your servers.** Audiobookshelf brings audiobooks and podcasts. Navidrome brings music, its playlists and your starred tracks. Passwords and tokens are kept in the system keychain.
+- **Your servers.** Audiobookshelf brings audiobooks and podcasts; sign in with your password or, on macOS, through SSO. Navidrome (0.65 or later) brings music, its playlists and your starred tracks, with an API key. ipabs keeps a session or the key in the system keychain, never your password.
 - **See it before it happens.** Every sync lists what it copies, converts, merges and removes, then changes the iPod's database in one write.
 - **Your iPod stays yours.** ipabs only removes tracks it put there itself, and only once you've unticked them. Music another app put on the iPod is recognised and left alone. What ipabs did is recorded on the iPod, so it behaves the same from any computer.
 

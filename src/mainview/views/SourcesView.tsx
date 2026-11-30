@@ -126,7 +126,7 @@ export function SourcesView() {
 						Plugins
 					</h2>
 					<p className="small muted" style={{ margin: "2px 0 0" }}>
-						A plugin connects a server, lists what it has and downloads what you pick. Passwords and tokens are kept in the system keychain.
+						A plugin connects a server, lists what it has and downloads what you pick. It keeps a session or an API key in the system keychain, never your password.
 					</p>
 				</div>
 				{plugins.length === 0 ? (

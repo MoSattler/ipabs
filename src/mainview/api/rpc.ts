@@ -12,6 +12,7 @@ const NO_TIMEOUT = new Set([
 	"rescan",
 	"searchPodcasts",
 	"connectPlugin",
+	"connectPluginWithBrowser",
 	"disconnectPlugin",
 	"refreshPlugin",
 ]);
