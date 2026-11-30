@@ -57,7 +57,8 @@ PKG_CONFIG_PATH="$WORK/pkgconfig:$BREW/opt/libxml2/lib/pkgconfig:$BREW/lib/pkgco
 export PKG_CONFIG_PATH
 
 cd "$SRC"
-./configure \
+# intltool's check needs XML::Parser, which macOS's perl has and Homebrew's lacks.
+INTLTOOL_PERL=/usr/bin/perl ./configure \
 	--prefix="$DEPS" \
 	--enable-static --disable-shared \
 	--disable-udev --disable-pygobject --disable-nls \
