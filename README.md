@@ -6,14 +6,10 @@
 
 **Your music, audiobooks and podcasts on a classic iPod.**
 
-A desktop app that fills an iPod from your folders, podcast feeds and servers.<br>
-For macOS and Linux, with Audiobookshelf and Navidrome built in.
+A menu-bar app for macOS that keeps an iPod in step with your servers and folders.<br>
+Navidrome for music, Audiobookshelf for audiobooks and podcasts, or folders on your Mac.
 
-![Platforms](https://img.shields.io/badge/platforms-macOS%20·%20Linux-2457d6?labelColor=1b1c1f)
-
-[Install](#install) · [Features](#features) · [Which iPods](#which-ipods) · [Syncing back](#syncing-back) · [Contributing](CONTRIBUTING.md)
-
-<img src="docs/screenshots/ipod.webp" alt="The iPod's page in ipabs: storage by kind, and what the next sync adds and removes for music, audiobooks and podcasts">
+[How it works](#how-it-works) · [Install](#install) · [Which iPods](#which-ipods) · [Syncing back](#syncing-back) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
@@ -22,25 +18,19 @@ For macOS and Linux, with Audiobookshelf and Navidrome built in.
 >
 > Bug reports are very welcome. If something breaks, please [open an issue](https://github.com/MoSattler/ipabs/issues/new). To help with code, start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Features
+## How it works
 
-- **Music, converted only when it has to be.** Pick albums from your music folders or a Navidrome server. MP3, AAC and Apple Lossless go on as they are. FLAC, WAV, Ogg and Opus are converted, FLAC to Apple Lossless where the iPod plays it. Hi-res audio is resampled and surround is mixed down to stereo.
-- **Audiobooks with chapters.** A book is one file, or a folder of files that's merged into one .m4b with a chapter per file. Books remember where you stopped and stay out of shuffle.
-- **Podcasts in the Podcasts menu.** Search Apple Podcasts, paste a feed address, import OPML, or bring them from Audiobookshelf. Each show keeps its newest unplayed episodes on the iPod, plus any you pick, and played ones can come off on their own.
-- **Your servers.** Audiobookshelf brings audiobooks and podcasts; sign in with your password or, on macOS, through SSO. Navidrome (0.65 or later) brings music, its playlists and your starred tracks, with an API key. ipabs keeps a session or the key in the system keychain, never your password.
-- **See it before it happens.** Every sync lists what it copies, converts, merges and removes, then changes the iPod's database in one write.
-- **Your iPod stays yours.** ipabs only removes tracks it put there itself, and only once you've unticked them. Music another app put on the iPod is recognised and left alone. What ipabs did is recorded on the iPod, so it behaves the same from any computer.
+ipabs lives in the menu bar. Plug in the iPod and it syncs: what you listened to goes back to your servers, then the iPod gets what your rules pick, and ipabs ejects it.
 
-<p align="center">
-<img src="docs/screenshots/review.webp" width="49%" alt="The review before a sync: albums to copy and convert, a book to merge, an episode to remove and a playlist to make">
-<img src="docs/screenshots/audiobooks.webp" width="49%" alt="Audiobooks from a folder and from Audiobookshelf, with where you are in each">
-</p>
+- **One source for each kind.** Music comes from Navidrome or a folder on your Mac, audiobooks from Audiobookshelf or a folder, podcasts from Audiobookshelf.
+- **Rules, not picking.** All music, or the Navidrome playlists you tick (your starred tracks too). All unfinished books, or only the ones you're in the middle of. The newest 1, 3 or 5 unplayed episodes of each show, or all of them. A book you finish or an episode you play comes off at the next sync.
+- **Converted only when it has to be.** MP3, AAC and Apple Lossless go on as they are. FLAC, WAV, Ogg and Opus are converted, FLAC to Apple Lossless where the iPod plays it. Hi-res audio is resampled and surround is mixed down to stereo. A book in several files becomes one .m4b with chapters.
+- **You decide once for each iPod.** The first time you plug one in, ipabs shows what would go on it and asks whether to sync it whenever it's plugged in. A sync that would take more than 50 tracks off waits for you.
+- **Your iPod stays yours.** ipabs only removes tracks it put there itself. Music another app put on the iPod is recognised and left alone. What ipabs did is recorded on the iPod, so it behaves the same from any computer.
 
 ## Install
 
-ipabs needs ffmpeg to convert music, and libgpod's libraries to write the iPod's database.
-
-**macOS** (Apple Silicon, macOS 14 or newer)
+**macOS** (Apple Silicon, macOS 14 or newer). ipabs needs ffmpeg to convert music, and libgpod's libraries to write the iPod's database:
 
 ```bash
 brew install ffmpeg glib gdk-pixbuf libplist libxml2
@@ -52,21 +42,9 @@ Download `macos-arm64-ipabs.dmg` from the [latest release](https://github.com/Mo
 xattr -dr com.apple.quarantine /Applications/ipabs.app
 ```
 
-**Linux** (x64, built on Ubuntu 24.04)
+Then plug in the iPod with disk use turned on (in Finder: select the iPod and tick "Enable disk use").
 
-```bash
-sudo apt install ffmpeg libgpod4t64
-```
-
-Download `linux-x64-ipabs-Setup.tar.gz` from the [latest release](https://github.com/MoSattler/ipabs/releases/latest), then:
-
-```bash
-tar -xzf linux-x64-ipabs-Setup.tar.gz -C /tmp && /tmp/installer
-```
-
-This installs ipabs into `~/.local/share` without root, adds it to the application menu and starts it.
-
-Then plug in the iPod with disk use turned on (in Finder: select the iPod and tick "Enable disk use"). It shows up in ipabs a moment after it mounts.
+**Linux:** not built yet. The sync itself (`core/`) is plain Swift and libgpod, ready for a Linux app; version 0.3 still runs on Linux.
 
 ## Which iPods
 
@@ -78,18 +56,16 @@ Then plug in the iPod with disk use turned on (in Finder: select the iPod and ti
 | shuffle | Not tried yet |
 | nano 6th and 7th generation, iPod touch, iPhone | No: there's no open implementation of their database signature |
 
-On Linux, a Mac-formatted iPod can be read but not changed unless its journaling is turned off. A Windows-formatted iPod works on both. ipabs says which yours is.
-
-ipabs is used on macOS with a 6th-generation iPod Classic, and its tests sync to a stand-in iPod Video. Other models, and Linux, haven't been tried with a real iPod yet.
+ipabs is used with a 6th-generation iPod Classic, and its tests sync to a stand-in iPod Video. Other models haven't been tried with a real iPod yet.
 
 Not built yet: iPods running Rockbox.
 
 ## Syncing back
 
-What you do on the iPod goes back to where it came from.
+What you do on the iPod goes back to where it came from, at every sync.
 
-- **Where you are** in an Audiobookshelf book or episode goes to the server whenever the iPod is plugged in, and the server's place comes to the iPod at the next sync.
-- **Played episodes** are marked played on the server, or in ipabs for the feeds it follows itself. An episode you finished on your phone comes off the iPod.
+- **Where you are** in an Audiobookshelf book or episode goes to the server, and the server's place comes to the iPod. For books from a folder, ipabs remembers it.
+- **Played episodes** are marked played on the server. An episode you finished on your phone comes off the iPod.
 - **Plays** of Navidrome music go back as scrobbles.
 
 <details>
@@ -99,20 +75,16 @@ What you do on the iPod goes back to where it came from.
 - A book added to the iPod starts where the server has you.
 - Each play is scrobbled once, even when the iPod moves between computers. Plays from before ipabs first saw a track aren't sent, since there's no telling when they happened.
 - Playlists from Navidrome keep the server's order. ipabs only changes playlists it made; one of yours with the same name is left alone.
-- Disconnecting a server leaves what it put on the iPod where it is.
+- Switching a kind to another source, or turning it off, takes what ipabs put on the iPod from the old source off; ipabs asks first. Signing out leaves it where it is.
 
 </details>
 
 ## Contributing
 
-ipabs is built with [Electrobun](https://docs.electrobun.dev/electrobun/) 2 (Bun main process, system webview), React and Vite, and a small C program that reads and writes the iPod's database through libgpod. With [Hutch](https://docs.electrobun.dev/electrobun/guides/hutch/) and the build dependencies in [CONTRIBUTING.md](CONTRIBUTING.md) installed:
+ipabs is a Swift package that does the syncing (`core/`) and a SwiftUI menu-bar app that shows it (`mac/`). With Xcode and the dependencies in [CONTRIBUTING.md](CONTRIBUTING.md):
 
 ```bash
-hutch run install
+make -C mac dev
 ```
 
-```bash
-hutch run start
-```
-
-Tasks, testing without an iPod, the code layout and how releases work are in [CONTRIBUTING.md](CONTRIBUTING.md). The plan is in [docs/goals.md](docs/goals.md), and design boards are in [design/](design/first-look/README.md).
+Testing without an iPod, the code layout and how releases work are in [CONTRIBUTING.md](CONTRIBUTING.md). The plan is in [docs/goals.md](docs/goals.md).

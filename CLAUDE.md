@@ -1,58 +1,49 @@
 # ipabs
 
-Syncs music, audiobooks and podcasts to classic iPods (macOS and Linux). Goals: `docs/goals.md`. Research on PodCenter, the closest existing app, and the pitfalls it hit: `research/podcenter/` in the main checkout, which git ignores (read `changelog.md` before touching sync or the iPod database). First-look design: `design/first-look/`.
+Syncs music, audiobooks and podcasts to classic iPods, from a macOS menu-bar app. Goals: `docs/goals.md`. Research on PodCenter, the closest existing app, and the pitfalls it hit: `research/podcenter/` in the main checkout, which git ignores (read `changelog.md` before touching sync or the iPod database). Design of the menu-bar popover: https://claude.ai/artifact/LFrBoX7i5L4ogsf3qs8neL.
 
-Stack: Electrobun 2 (Bun main process + system webview), React 19, Vite 7, plain CSS. iPod database through libgpod, in a C helper.
+Stack: Swift 6 (language mode 5), SwiftPM, SwiftUI (`MenuBarExtra`). The iPod's database through libgpod; ffmpeg for conversion.
 
-## Electrobun 2.x and Hutch
+## Layout
 
-- The CLI is Hutch. Tasks live in `hutch.config.ts` and run as `hutch run <task>`; `package.json` scripts are not used. `hutch test` runs the tests.
-- The SDK isn't an npm package: Hutch copies it into `.hutch/devkit` (git-ignored), and `electrobun/main` / `electrobun/view` resolve there through `tsconfig.json` and `vite.config.ts`. Never add `electrobun` to `dependencies`.
-- Install packages with `hutch install` (lockfile `hutch.lock`); run local binaries with `hutch pm exec -- <bin>`.
-- Docs: https://docs.electrobun.dev/electrobun/ (older examples are wrong for 2.x). Stault (`~/stault`) uses the same setup.
-- `Bun.write(path, response)` hangs on some redirected, streamed downloads. Read the body chunk by chunk (`podcasts/feeds.ts` `download`).
+- `core/` (IpabsCore): everything that syncs, no UI, Foundation only, so a Linux app can share it. `make -C core test`.
+- `mac/`: the menu-bar app. `make -C mac dev` builds a debug app (bundle id `com.mosattler.ipabs.dev`, data in `ipabs-dev`) and opens it; `make -C mac app` / `dmg` build a release.
+- There's no `linux/` yet.
+- libgpod: `core/scripts/build-libgpod.sh` builds Debian's 0.8.3 with its patches into `core/.deps` on macOS (Homebrew has none), statically; the Makefiles point pkg-config there. Linux would use `libgpod-dev`. `CGpod` is its system-library target.
 
 ## Architecture
 
-- `native/ipod-helper/main.c` reads and writes the iPod's database through libgpod: `info`, `list`, `apply <plan.json>`, `flush`, and `init` (sets up a stand-in iPod in a folder, for tests). JSON on stdout, progress on stderr. `apply` writes the database once, at the end. Tracks are named by dbid; libgpod renumbers short ids on every write.
-- libgpod: `native/scripts/build-libgpod.sh` builds Debian's 0.8.3 with its patches into `native/deps` on macOS (Homebrew has none). Linux uses the distro's `libgpod-dev`.
-- `src/bun/` is the main process. `index.ts` is the only file that imports `electrobun/main`; `app.ts` holds everything else, so it can be driven without a window.
-- `src/mainview/` is UI only and reaches the main process through `api/` (`rpc.ts` in the app, `mock.ts` in a browser). `src/shared/rpc.ts` is the contract: a new request needs its type there, a handler in `index.ts` and a mock.
-- The main process owns `AppState` (`state.ts`) and pushes patches; `App.publish()` recomputes what the UI shows.
-- Covers reach the UI through the `getCover` request, never in pushed state: the album's, book's or show's source delivers it (`Source.artwork`, with a plugin's own sign-in), and `App.cover()` shrinks it once into `thumbnails/` in the cache folder and answers with a data URL.
+- `Engine` (`core/Sources/IpabsCore/Engine.swift`) is the app without its window: it owns the `Settings`, the sources and the plugged-in iPod, and the UI observes it (`@Observable`, main actor). The Mac app adds what's the Mac's: the keychain (`SecretStore`), disks mounting (`volumesChanged()`), ejecting, the login item, single sign-on.
+- `iPod/Ipod.swift` reads and writes the iPod's database through libgpod, always on `IpodQueue`. `apply` writes the database once, at the end. Tracks are named by dbid (`%016llx`); libgpod renumbers short ids on every write.
+- A `Source` (`Library/Source.swift`) is an actor: `MusicFolders`, `AudiobookFolders`, `NavidromeSource`, `AudiobookshelfSource`. It lists what it has (`catalog()`, without waiting on a disk or server), `refresh()`es, and delivers local files and covers. Only sources that answered in this run change the iPod (`catalogs` in `Engine`).
+- One source per kind, from the settings (`Settings.source(for:)`). A kind never set up (nil) leaves its tracks on the iPod alone; Off takes ipabs's tracks of it off. Podcasts come only from Audiobookshelf: the 0.x app's own feeds are gone.
+- Credentials are a session or an API key, never a password, in the keychain (service `<bundle id>.accounts`). Audiobookshelf signs in like its own apps (password or single sign-on, for an access token and a refresh token it renews and keeps); Navidrome takes an API key (0.65 and later), sent in form posts so it stays out of addresses. Single sign-on runs in `ASWebAuthenticationSession`, which catches the redirect to `ipabs://oauth`; Audiobookshelf's admin adds that under Allowed Mobile Redirect URIs (its settings reject addresses with a port).
+- Files: `~/Library/Application Support/ipabs` (settings, where you are in folder books) and `~/Library/Caches/ipabs` (listings, downloads, conversions, covers).
 
-## Plugins (`src/bun/plugins/`)
+## Sync rules (`core/Sources/IpabsCore/Sync/`)
 
-- Everything music, audiobooks and podcasts come from is a `Source` (`source.ts`): the built-in music folders (`MusicLibrary`), audiobook folders (`AudiobookLibrary`) and podcast feeds (`PodcastStore`), and each connected plugin. A source lists what it has (`catalog()`) and delivers local files and covers; the core does the rest.
-- Library items name their source in `source`. The syncer asks that source for the files (`files()`), so a server's item is downloaded just before it's converted or copied.
-- A plugin is a `PluginDefinition`: its settings fields, `signIn()` (signs in with what the user typed, returns who that is and the credentials to keep), optionally `sso` (the same through the server's single sign-on, in the browser) and `create()` (the source, which must list what it had last time without waiting on the server). Plugins are listed in `plugins/index.ts`.
-- Credentials are a session or an API key, never a password: Audiobookshelf signs in like its own apps (password or SSO, for an access token and a refresh token it renews and keeps); Navidrome takes an API key (0.65 and later), sent in form posts so it stays out of addresses.
-- Single sign-on opens the system browser, and the server sends it back to `ipabs://oauth` (`urlSchemes` in `electrobun.config.ts`; Electrobun registers it on macOS only), which `index.ts` hands to `App.openLink()` (`plugins/browser.ts`). Audiobookshelf's admin adds `ipabs://oauth` to Allowed Mobile Redirect URIs; its settings reject addresses with a port, so a loopback redirect can't work.
-- What the user picks is the app's, whatever the source: wanted albums and books, each show's keep rule and picked episodes, all in the settings (`podcasts/rules.ts` for shows; a server's show starts with only picked episodes).
-- `PluginHost` (`host.ts`) keeps settings in `plugins.json` and each plugin's credentials in the system keychain (`Bun.secrets`, service `com.mosattler.ipabs`; a source keeps renewed ones through `saveCredentials`), brings connected plugins back at start, and merges every catalog into one library. Disconnecting ends the plugin's session and deletes its settings, credentials and downloads, never what it put on an iPod.
-
-## Sync rules (`src/bun/sync/planner.ts`)
-
-- What the app put on an iPod is recorded on the iPod itself, in `.ipabs/device.json` (dbid → library key). Only those tracks are ever removed, and only when their library item is still there and was unpicked. A vanished item (unplugged drive, removed folder) leaves its track alone.
+- Rules pick what goes on: all music, or ticked Navidrome playlists (Starred is one); all unfinished books, or (Audiobookshelf only) books in progress; the newest N unplayed episodes of each show. A finished book or a played episode comes off at the next sync.
+- What the app put on an iPod is recorded on the iPod itself, in `.ipabs/device.json` (dbid → library key), the same file the 0.x app wrote. Only those tracks are ever removed: when the rules stop wanting them, when their kind is turned off, or when the kind switched to another source once that one has answered. An item its source doesn't list right now (unplugged drive, removed folder) stays, and so do keys from sources ipabs no longer has.
 - Tracks another app put on the iPod are matched by tags (music), title (audiobooks) or enclosure URL (podcasts), so they aren't copied twice and are never removed.
-- Where you are in a book or an episode is kept in step with its source (`sync/listening.ts`): Audiobookshelf, or the app's own feed store. The spot where the iPod and the source last agreed is kept in `.ipabs/device.json` (`listening`, by dbid). The iPod's change goes to the source whenever the iPod is read; the source's change goes to the iPod at the next sync. When both changed, the one further along wins. A source's places from before it last answered aren't trusted.
-- A picked playlist (from a source such as Navidrome) brings its tracks, and is kept on the iPod as a playlist in the server's order (the helper's `playlists` and `removePlaylists`). Only playlists the app made are changed or removed (`playlists` in `.ipabs/device.json`); a playlist of the user's own with the same name is left alone.
-- Plays go back to sources that take them (Navidrome, as scrobbles; `sync/plays.ts`). The iPod remembers how many plays of each track were sent (`plays` in `.ipabs/device.json`); plays from before the app first saw a track aren't sent.
-- `sync/formats.ts` decides copy or convert per iPod model (PodCenter's table). Conversion uses ffmpeg's `ipod` muxer, constant-bitrate AAC (`aac_at` on macOS, `aac -aac_pns 0` elsewhere) and 16-bit ALAC.
-- The database is never written for a model libgpod can't identify, or without what its signature needs (`write_blocker` in the helper).
-- A sync is finished only once everything is on the iPod, not just handed to the OS, which can be minutes ahead of a slow iPod. `apply` fsyncs each file as it's copied, then flushes the whole volume (drive cache included) before and after writing the database; the syncer writes `device.json` and runs `flush`. The UI shows this as "Writing to the iPod".
-- A sync must leave room to save the database, which comes last: libgpod writes the covers then (per model sizes in the helper; an album's tracks share one on newer models), and each database file as a new copy. `sync/space.ts` counts that, plus whole disk blocks per file, for the review screen and again before copying; `apply` stops copying before it would take the room it's told to keep (`reserveBytes`). If the save still fails, `apply` takes out what it copied, sets the cover files back and saves again, so nothing it copied is left on the iPod outside the database.
+- A sync sends progress and plays to the sources first (`Listening.swift`, `Plays.swift`), plans again with their answers, prepares files (downloads, conversions, merged books), then writes the database once. `device.json` also keeps where the iPod and a source last agreed (`listening`), plays already sent (`plays`), the playlists the app made (`playlists`) and whether to sync the iPod when it's plugged in (`autoSync`, nil until the user answers).
+- Where you are: when both sides changed, the one further along wins. A source's places from before it last answered aren't trusted. Plays from before the app first saw a track aren't sent.
+- An automatic sync that would take more than 50 tracks off waits for the user (`Engine.holdAbove`).
+- `Sync/Formats.swift` decides copy or convert per iPod model (PodCenter's table). Conversion uses ffmpeg's `ipod` muxer, constant-bitrate AAC (`aac_at` on macOS, `aac -aac_pns 0` elsewhere) and 16-bit ALAC.
+- The database is never written for a model libgpod can't identify, or without what its signature needs (`writeBlocker`).
+- A sync is finished only once everything is on the iPod, not just handed to the OS, which can be minutes ahead of a slow iPod: each copied file is fsynced, the volume (drive cache included) is flushed before and after the database is written, and the record is written and flushed last. The UI shows this as "Writing to the iPod".
+- A sync must leave room to save the database, which comes last: libgpod writes the covers then (per-model sizes in `Ipod.info`; an album's tracks share one on newer models), and each database file as a new copy. `Sync/Space.swift` counts that, plus whole disk blocks per file, before anything is copied; `apply` stops copying before it would take the room it's told to keep (`reserveBytes`). If the save still fails, `apply` takes out what it copied, sets the cover files back and saves again, so nothing it copied is left on the iPod outside the database.
 
 ## Commits and releases
 
 - Commit messages follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `ci:`, `refactor:`, `test:`; `!` marks a breaking change). release-please reads them on `main` to pick the next version and write the changelog: only `feat` and `fix` release anything. PRs are merged with merge commits, so every commit on the branch counts, not just the PR title.
-- Never edit `version` in `package.json`, `CHANGELOG.md` or `.release-please-manifest.json`, and never push a version tag. Merging the release PR does all of it (`.github/workflows/release.yml`).
-- How to install each download (unsigned DMG, the Homebrew libraries and ffmpeg it needs) is `.github/release-notes.md`, which the workflow puts under every release's changelog.
+- Never edit `version` in `package.json`, `CHANGELOG.md` or `.release-please-manifest.json`, and never push a version tag. Merging the release PR does all of it (`.github/workflows/release.yml`), and `mac/scripts/bundle.sh` reads the app's version from `package.json`.
+- How to install the download (unsigned DMG, the Homebrew libraries and ffmpeg it needs) is `.github/release-notes.md`, which the workflow puts under every release's changelog.
 
 ## Testing without an iPod
 
-- `hutch test` syncs to a folder the helper sets up as an iPod Video.
+- `make -C core test` syncs to a folder set up as an iPod Video.
 - For the whole app: make a Mac-formatted disk image and set it up as an iPod. It mounts under /Volumes like one.
   ```bash
-  hdiutil create -size 600m -fs "Journaled HFS+" -volname TestPod /tmp/testpod.dmg && hdiutil attach /tmp/testpod.dmg && native/build/ipod-helper init /Volumes/TestPod MA147
+  hdiutil create -size 600m -fs "Journaled HFS+" -volname TestPod /tmp/testpod.dmg && hdiutil attach /tmp/testpod.dmg && make -C core standin POD=/Volumes/TestPod
   ```
+- Screen tools don't offer a menu-bar (LSUIElement) app. To look at the popover with them, set `LSUIElement` to false in the built `Info.plist`, re-sign (`codesign --force --sign - mac/build/ipabs.app`) and open a debug build with `--args --window`, which shows the popover in a window too.
