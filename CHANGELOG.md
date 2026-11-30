@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.2](https://github.com/MoSattler/ipabs/compare/v0.6.1...v0.6.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* keep the syncing screen still ([21b3626](https://github.com/MoSattler/ipabs/commit/21b3626b813a6e50c09cdb9d30558d6a829e16b5))
+* keep the syncing screen still ([837005c](https://github.com/MoSattler/ipabs/commit/837005cd5beb7a1f6d9c4a9e1a7fed329307ec5d))
+
 ## [0.6.1](https://github.com/MoSattler/ipabs/compare/v0.6.0...v0.6.1) (2026-11-30)
 
 
