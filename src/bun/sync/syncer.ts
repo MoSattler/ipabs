@@ -1,5 +1,6 @@
 import { statSync } from "node:fs";
 import { extname } from "node:path";
+import { formatBytes } from "../../shared/bytes";
 import type { SyncProgress } from "../../shared/model";
 import { type DeviceRecord, writeDeviceRecord } from "../ipod/device-file";
 import type { AddSpec, IpodHelper } from "../ipod/helper";
@@ -7,6 +8,7 @@ import type { Source, SourceItem } from "../plugins/source";
 import type { Converter } from "./convert";
 import type { Spot } from "./listening";
 import type { AddItem, Plan } from "./planner";
+import { type Incoming, saveBytes, shortfall } from "./space";
 
 export type SyncContext = {
 	helper: IpodHelper;
@@ -16,14 +18,11 @@ export type SyncContext = {
 	artDir: string;
 	planPath: string;
 	mountpoint: string;
-	freeBytes: number;
 	record: DeviceRecord;
 	onProgress: (progress: Omit<SyncProgress, "summary">) => void;
 };
 
 export type SyncOutcome = { summary: string[]; failed: number };
-
-const RESERVE_BYTES = 50_000_000;
 
 function filetypeOf(path: string, codec?: string): string {
 	const ext = extname(path).toLowerCase();
@@ -170,10 +169,11 @@ export async function runSync(plan: Plan, ctx: SyncContext): Promise<SyncOutcome
 		}
 	}
 
-	const bytes = specs.reduce((sum, spec) => sum + statSync(spec.file).size, 0);
-	if (bytes > ctx.freeBytes + plan.removeBytes - RESERVE_BYTES) {
-		throw new Error("What's picked doesn't fit on the iPod. Unpick something and sync again.");
-	}
+	// The files as they came out, against the iPod as it is now: preparing them can take a while.
+	const room = await ctx.helper.info(ctx.mountpoint);
+	const incoming: Incoming[] = specs.map((spec) => ({ bytes: statSync(spec.file).size, album: spec.album ?? "", cover: spec.artwork ?? null }));
+	const short = shortfall(room, incoming, plan.removes.map((remove) => remove.track.size));
+	if (short > 0) throw new Error(`What's picked doesn't fit on the iPod. Unpick at least ${formatBytes(short)} and sync again.`);
 
 	// Playlist tracks copied in this sync are named by their place in `add`; one that failed is left out.
 	const added = new Map(specs.map((spec, index) => [spec.key, index]));
@@ -191,6 +191,7 @@ export async function runSync(plan: Plan, ctx: SyncContext): Promise<SyncOutcome
 			update: plan.updates.map((update) => ({ dbid: update.dbid, played: update.played, bookmarkMs: update.bookmarkMs })),
 			playlists,
 			removePlaylists: plan.removePlaylists,
+			reserveBytes: saveBytes(room, incoming),
 		},
 		ctx.planPath,
 		(progress) => ctx.onProgress({ phase: progress.stage, done: progress.done, total: progress.total, current: progress.title, message: null }),
@@ -232,7 +233,8 @@ export async function runSync(plan: Plan, ctx: SyncContext): Promise<SyncOutcome
 		kinds.audiobook && plural(kinds.audiobook, "audiobook", "audiobooks"),
 		kinds.podcast && plural(kinds.podcast, "episode", "episodes"),
 	].filter(Boolean);
-	summary.push(addedParts.length ? `Added ${addedParts.join(", ")}.` : "Nothing new to add.");
+	if (addedParts.length) summary.push(`Added ${addedParts.join(", ")}.`);
+	else if (!result.full) summary.push("Nothing new to add.");
 	if (result.removed.length) summary.push(`Removed ${plural(result.removed.length, "track", "tracks")}.`);
 	const moved = plan.updates.filter((update) => update.kind === "audiobook" && updated.has(update.dbid)).length;
 	const marked = updated.size - moved;
@@ -245,7 +247,11 @@ export async function runSync(plan: Plan, ctx: SyncContext): Promise<SyncOutcome
 	if (made) summary.push(`Made ${plural(made, "playlist", "playlists")}.`);
 	if (changed) summary.push(`Updated ${plural(changed, "playlist", "playlists")}.`);
 	if (removedPlaylists) summary.push(`Removed ${plural(removedPlaylists, "playlist", "playlists")}.`);
-	if (result.full) summary.push("The iPod filled up, so the rest wasn't copied.");
+	if (result.full) {
+		// What the iPod had no room for is neither added nor failed.
+		const left = specs.length - result.added.length - result.failed.filter((failure) => failure.index !== undefined).length;
+		summary.push(`The iPod ran out of room, so ${plural(left, "item wasn't", "items weren't")} copied.`);
+	}
 	if (failures.length) summary.push(`${plural(failures.length, "item", "items")} failed: ${failures.slice(0, 3).join("; ")}${failures.length > 3 ? "…" : ""}`);
 	return { summary, failed: failures.length };
 }

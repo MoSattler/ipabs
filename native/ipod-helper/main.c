@@ -17,6 +17,12 @@
  * by their dbid, which stays the same across writes; libgpod renumbers the
  * short track ids every time it writes. It returns only once what it wrote
  * is on the iPod; `flush` does the same for files the app writes itself.
+ *
+ * Saving the database takes room too: libgpod writes the cover art then, and
+ * each database file as a new copy beside the old one. `apply` stops copying
+ * while the plan's `reserveBytes` are still free for that. If the save fails
+ * anyway, it takes out what it copied and saves again, so no copied file is
+ * left on the iPod outside its database.
  */
 #define _GNU_SOURCE /* syncfs, on Linux */
 #include <errno.h>
@@ -37,11 +43,19 @@
 
 /* --- Output helpers ------------------------------------------------------ */
 
+/*
+ * Where the JSON answer goes: the real stdout. main() points stdout itself at
+ * stderr, because libgpod prints its own errors there (g_print), and those
+ * would break the answer.
+ */
+static FILE *answer;
+
 static void print_json(cJSON *json)
 {
 	char *text = cJSON_PrintUnformatted(json);
-	fputs(text, stdout);
-	fputc('\n', stdout);
+	fputs(text, answer);
+	fputc('\n', answer);
+	fflush(answer);
 	free(text);
 	cJSON_Delete(json);
 }
@@ -178,6 +192,72 @@ static gchar *write_blocker(Itdb_Device *device, const gchar *mountpoint)
 	return NULL;
 }
 
+/*
+ * What one cover takes on the iPod: libgpod writes it in each size the model
+ * shows, at 16 bits a pixel. The sizes are libgpod 0.8.3's own
+ * (itdb_device.c), which it doesn't make public.
+ */
+static guint64 cover_bytes(Itdb_IpodGeneration generation)
+{
+	switch (generation) {
+	case ITDB_IPOD_GENERATION_PHOTO:
+		return 2 * (56 * 56 + 140 * 140);
+	case ITDB_IPOD_GENERATION_NANO_1:
+	case ITDB_IPOD_GENERATION_NANO_2:
+		return 2 * (42 * 42 + 100 * 100);
+	case ITDB_IPOD_GENERATION_VIDEO_1:
+	case ITDB_IPOD_GENERATION_VIDEO_2:
+		return 2 * (100 * 100 + 200 * 200);
+	case ITDB_IPOD_GENERATION_NANO_3:
+	case ITDB_IPOD_GENERATION_CLASSIC_1:
+	case ITDB_IPOD_GENERATION_CLASSIC_2:
+	case ITDB_IPOD_GENERATION_CLASSIC_3:
+		return 2 * (56 * 56 + 128 * 128 + 128 * 128 + 320 * 320);
+	case ITDB_IPOD_GENERATION_NANO_4:
+		return 2 * (128 * 128 + 128 * 128 + 240 * 240 + 50 * 50 + 80 * 80 + 240 * 240);
+	case ITDB_IPOD_GENERATION_NANO_5:
+		return 2 * (128 * 128 + 80 * 80 + 240 * 240 + 50 * 50);
+	default:
+		return 0;
+	}
+}
+
+/*
+ * Whether the tracks of an album share one cover (libgpod's "sparse
+ * artwork"), or each keeps a copy of its own as on older models.
+ */
+static gboolean shares_covers(Itdb_IpodGeneration generation)
+{
+	switch (generation) {
+	case ITDB_IPOD_GENERATION_NANO_3:
+	case ITDB_IPOD_GENERATION_NANO_4:
+	case ITDB_IPOD_GENERATION_NANO_5:
+	case ITDB_IPOD_GENERATION_CLASSIC_1:
+	case ITDB_IPOD_GENERATION_CLASSIC_2:
+	case ITDB_IPOD_GENERATION_CLASSIC_3:
+		return TRUE;
+	default:
+		return FALSE;
+	}
+}
+
+/* The database files a save writes anew, each beside the old one until it replaces it. */
+static guint64 database_bytes(const gchar *mountpoint)
+{
+	gchar *paths[] = {
+		itdb_get_itunesdb_path(mountpoint),
+		itdb_get_itunescdb_path(mountpoint),
+		itdb_get_artworkdb_path(mountpoint),
+	};
+	guint64 total = 0;
+	for (gsize i = 0; i < G_N_ELEMENTS(paths); i++) {
+		struct stat st;
+		if (paths[i] && g_stat(paths[i], &st) == 0) total += (guint64)st.st_size;
+		g_free(paths[i]);
+	}
+	return total;
+}
+
 static Itdb_Device *open_device(const gchar *mountpoint)
 {
 	Itdb_Device *device = itdb_device_new();
@@ -218,7 +298,8 @@ static int cmd_info(const gchar *mountpoint)
 	cJSON_AddBoolToObject(json, "hasFirewireId", guid && *guid);
 	g_free(guid);
 
-	cJSON_AddBoolToObject(json, "supportsArtwork", itdb_device_supports_artwork(device));
+	gboolean artwork = itdb_device_supports_artwork(device);
+	cJSON_AddBoolToObject(json, "supportsArtwork", artwork);
 	cJSON_AddBoolToObject(json, "supportsPodcasts", itdb_device_supports_podcast(device));
 	cJSON_AddBoolToObject(json, "supportsVideo", itdb_device_supports_video(device));
 
@@ -226,10 +307,18 @@ static int cmd_info(const gchar *mountpoint)
 	add_string(json, "writeBlocker", blocker);
 	g_free(blocker);
 
+	/* What a sync needs room for besides its files (see the top of this file). */
+	Itdb_IpodGeneration generation = info ? info->ipod_generation : ITDB_IPOD_GENERATION_UNKNOWN;
+	cJSON_AddNumberToObject(json, "coverBytes", artwork ? (double)cover_bytes(generation) : 0);
+	cJSON_AddBoolToObject(json, "sharedCovers", shares_covers(generation));
+	cJSON_AddNumberToObject(json, "databaseBytes", (double)database_bytes(mountpoint));
+
 	struct statvfs fs;
 	if (statvfs(mountpoint, &fs) == 0) {
 		cJSON_AddNumberToObject(json, "totalBytes", (double)fs.f_blocks * fs.f_frsize);
 		cJSON_AddNumberToObject(json, "freeBytes", (double)fs.f_bavail * fs.f_frsize);
+		/* Every file takes whole blocks. */
+		cJSON_AddNumberToObject(json, "blockBytes", (double)fs.f_frsize);
 	}
 
 	itdb_device_free(device);
@@ -545,20 +634,87 @@ static Itdb_Track *new_track(const cJSON *spec)
 
 /*
  * Writes the database once every file it names is on the iPod, and returns
- * once the database is too. Returns why that failed, or NULL.
+ * once the database is too. On failure, error is a G_FILE_ERROR whose code
+ * tells a full iPod (G_FILE_ERROR_NOSPC) from the rest, and written says
+ * whether the database was written all the same, and only waiting for the
+ * iPod to take it failed.
  */
-static gchar *write_database(Itdb_iTunesDB *db, const gchar *mountpoint)
+static gboolean write_database(Itdb_iTunesDB *db, const gchar *mountpoint, gboolean *written, GError **error)
 {
+	*written = FALSE;
 	int status = flush_volume(mountpoint);
-	if (status != 0) return flush_failure(status);
-	GError *error = NULL;
-	if (!itdb_write(db, &error)) {
-		gchar *message = g_strdup_printf("Couldn't save the iPod's database: %s", error ? error->message : "unknown error");
-		if (error) g_error_free(error);
-		return message;
+	if (status == 0) {
+		if (!itdb_write(db, error)) {
+			if (!*error) g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_FAILED, "unknown error");
+			g_prefix_error(error, "Couldn't save the iPod's database: ");
+			return FALSE;
+		}
+		*written = TRUE;
+		status = flush_volume(mountpoint);
 	}
-	status = flush_volume(mountpoint);
-	return status != 0 ? flush_failure(status) : NULL;
+	if (status != 0) {
+		gchar *message = flush_failure(status);
+		g_set_error_literal(error, G_FILE_ERROR, g_file_error_from_errno(status), message);
+		g_free(message);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* The sizes of the cover art files (.ithmb), by path. */
+static GHashTable *artwork_sizes(const gchar *mountpoint)
+{
+	GHashTable *sizes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	gchar *dir = itdb_get_artwork_dir(mountpoint);
+	GDir *listing = dir ? g_dir_open(dir, 0, NULL) : NULL;
+	const gchar *name;
+	while (listing && (name = g_dir_read_name(listing))) {
+		if (!g_str_has_suffix(name, ".ithmb")) continue;
+		gchar *path = g_build_filename(dir, name, NULL);
+		struct stat st;
+		if (g_stat(path, &st) != 0) {
+			g_free(path);
+			continue;
+		}
+		goffset *size = g_new(goffset, 1);
+		*size = st.st_size;
+		g_hash_table_insert(sizes, path, size);
+	}
+	if (listing) g_dir_close(listing);
+	g_free(dir);
+	return sizes;
+}
+
+/*
+ * Sets the cover art files back to their sizes before a save that failed: it
+ * left the covers it was writing in them, the last one cut short. libgpod only
+ * tidies a file that holds a whole number of covers, so it would never tidy
+ * those files again.
+ */
+static void restore_artwork(const gchar *mountpoint, GHashTable *before)
+{
+	GHashTable *now = artwork_sizes(mountpoint);
+	GHashTableIter iter;
+	gpointer path, size;
+	g_hash_table_iter_init(&iter, now);
+	while (g_hash_table_iter_next(&iter, &path, &size)) {
+		const goffset *was = g_hash_table_lookup(before, path);
+		if (!was) g_unlink(path);
+		else if (*was != *(goffset *)size && truncate(path, *was) != 0)
+			fprintf(stderr, "Couldn't set %s back: %s\n", (const char *)path, g_strerror(errno));
+	}
+	g_hash_table_destroy(now);
+}
+
+/* Whether copying a file this size still leaves `reserve` bytes free on the iPod. */
+static gboolean leaves_room(const gchar *mountpoint, goffset size, guint64 reserve)
+{
+	struct statvfs fs;
+	/* Can't tell: the copy finds out. */
+	if (statvfs(mountpoint, &fs) != 0 || fs.f_frsize == 0) return TRUE;
+	guint64 block = fs.f_frsize;
+	guint64 on_disk = ((guint64)size + block - 1) / block * block;
+	return (guint64)fs.f_bavail * block >= on_disk + reserve;
 }
 
 static int cmd_apply(const gchar *mountpoint, const gchar *plan_path)
@@ -593,6 +749,11 @@ static int cmd_apply(const gchar *mountpoint, const gchar *plan_path)
 	const cJSON *updates = cJSON_GetObjectItemCaseSensitive(plan, "update");
 	int total = cJSON_GetArraySize(removals) + cJSON_GetArraySize(additions) + cJSON_GetArraySize(updates);
 	int done = 0;
+	/* Room to keep free for saving the database, which comes last. */
+	double reserve_bytes = get_number(plan, "reserveBytes", 0);
+	guint64 reserve = reserve_bytes > 0 ? (guint64)reserve_bytes : 0;
+	/* The iPod ran out of room: what's copied stays, the rest isn't. */
+	gboolean full = FALSE;
 
 	cJSON *result = cJSON_CreateObject();
 	cJSON *removed = cJSON_AddArrayToObject(result, "removed");
@@ -645,6 +806,10 @@ static int cmd_apply(const gchar *mountpoint, const gchar *plan_path)
 		struct stat st;
 		if (!file || g_stat(file, &st) != 0) {
 			add_failure(failed, "index", index_json, "The file to copy is missing.");
+		} else if (!leaves_room(mountpoint, st.st_size, reserve)) {
+			full = TRUE;
+			cJSON_Delete(index_json);
+			break;
 		} else {
 			Itdb_Track *track = new_track(item);
 			track->size = (guint32)st.st_size;
@@ -674,25 +839,18 @@ static int cmd_apply(const gchar *mountpoint, const gchar *plan_path)
 					"It didn't finish writing to the iPod: %s", g_strerror(status));
 			}
 			if (copied) {
-				cJSON *a = cJSON_CreateObject();
-				cJSON_AddNumberToObject(a, "index", index);
-				gchar *dbid = dbid_string(track->dbid);
-				cJSON_AddStringToObject(a, "dbid", dbid);
-				g_free(dbid);
-				add_string(a, "path", path);
-				cJSON_AddItemToArray(added, a);
 				added_tracks[index] = track;
 			} else {
 				/* A full iPod stops the run: everything after this would fail the same way. */
-				gboolean full = copy_error && copy_error->domain == G_FILE_ERROR && copy_error->code == G_FILE_ERROR_NOSPC;
+				gboolean no_room = g_error_matches(copy_error, G_FILE_ERROR, G_FILE_ERROR_NOSPC);
 				add_failure(failed, "index", index_json, copy_error ? copy_error->message : "Copying failed.");
 				if (copy_error) g_error_free(copy_error);
 				detach_track(db, track);
 				/* A copy the iPod didn't take only uses up space. */
 				if (path && inside_music_dir(mountpoint, path)) g_unlink(path);
-				if (full) {
+				if (no_room) {
 					g_free(path);
-					cJSON_AddBoolToObject(result, "full", TRUE);
+					full = TRUE;
 					cJSON_Delete(index_json);
 					break;
 				}
@@ -734,13 +892,64 @@ static int cmd_apply(const gchar *mountpoint, const gchar *plan_path)
 		itdb_playlist_remove(playlist);
 		cJSON_AddItemToArray(playlists_removed, cJSON_Duplicate(item, 1));
 	}
-	g_free(added_tracks);
 
 	progress("writing", done, total, NULL);
-	gchar *message = write_database(db, mountpoint);
-	int status = message ? 1 : 0;
-	if (message) cJSON_AddStringToObject(result, "error", message);
-	g_free(message);
+	int status = 0;
+	gboolean written = FALSE;
+	GError *save_error = NULL;
+	GHashTable *artwork_before = artwork_sizes(mountpoint);
+	if (!write_database(db, mountpoint, &written, &save_error)) {
+		int taken_out = 0;
+		if (!written) {
+			/*
+			 * The database on the iPod is as it was, so the files copied for
+			 * it would only take up room there. Take them out, and save the
+			 * rest again: the removed tracks' files are gone already.
+			 */
+			gboolean no_room = g_error_matches(save_error, G_FILE_ERROR, G_FILE_ERROR_NOSPC);
+			for (int i = 0; i < addition_count; i++) {
+				Itdb_Track *track = added_tracks[i];
+				if (!track) continue;
+				gchar *path = itdb_filename_on_ipod(track);
+				detach_track(db, track);
+				if (path && inside_music_dir(mountpoint, path)) g_unlink(path);
+				g_free(path);
+				added_tracks[i] = NULL;
+				taken_out++;
+				if (!no_room) {
+					cJSON *id = cJSON_CreateNumber(i);
+					add_failure(failed, "index", id, save_error->message);
+					cJSON_Delete(id);
+				}
+			}
+			if (no_room) full = TRUE;
+			restore_artwork(mountpoint, artwork_before);
+		}
+		GError *retry_error = NULL;
+		if (taken_out == 0 || !write_database(db, mountpoint, &written, &retry_error)) {
+			cJSON_AddStringToObject(result, "error", save_error->message);
+			status = 1;
+		}
+		g_clear_error(&retry_error);
+		g_error_free(save_error);
+	}
+
+	for (int i = 0; i < addition_count; i++) {
+		Itdb_Track *track = added_tracks[i];
+		if (!track) continue;
+		cJSON *a = cJSON_CreateObject();
+		cJSON_AddNumberToObject(a, "index", i);
+		gchar *dbid = dbid_string(track->dbid);
+		cJSON_AddStringToObject(a, "dbid", dbid);
+		g_free(dbid);
+		gchar *path = itdb_filename_on_ipod(track);
+		add_string(a, "path", path);
+		g_free(path);
+		cJSON_AddItemToArray(added, a);
+	}
+	if (full) cJSON_AddBoolToObject(result, "full", TRUE);
+	g_hash_table_destroy(artwork_before);
+	g_free(added_tracks);
 	itdb_free(db);
 	cJSON_Delete(plan);
 	print_json(result);
@@ -761,6 +970,10 @@ static int cmd_init(const gchar *mountpoint, const gchar *model_number)
 
 int main(int argc, char **argv)
 {
+	int answer_fd = dup(STDOUT_FILENO);
+	answer = answer_fd >= 0 ? fdopen(answer_fd, "w") : NULL;
+	if (!answer || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) answer = stdout;
+
 	if (argc >= 3 && strcmp(argv[1], "info") == 0) return cmd_info(argv[2]);
 	if (argc >= 3 && strcmp(argv[1], "list") == 0) return cmd_list(argv[2]);
 	if (argc >= 4 && strcmp(argv[1], "apply") == 0) return cmd_apply(argv[2], argv[3]);

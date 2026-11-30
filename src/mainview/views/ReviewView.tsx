@@ -91,7 +91,8 @@ export function ReviewView() {
 	}
 
 	const changes = plan.adds.length + plan.removes.length + plan.updates.length + plan.playlists.length;
-	const blocked = device.writeBlocker ?? (plan.tooBig ? "What's picked doesn't fit on the iPod. Unpick something first." : null);
+	const blocked =
+		device.writeBlocker ?? (plan.shortBy > 0 ? `What's picked doesn't fit on the iPod. Unpick at least ${formatBytes(plan.shortBy)} first.` : null);
 
 	return (
 		<div className="page">

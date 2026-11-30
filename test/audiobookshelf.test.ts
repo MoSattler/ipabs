@@ -429,7 +429,6 @@ describe.skipIf(!ready)("an Audiobookshelf book on a stand-in iPod", () => {
 		const presence = locate(list.tracks, record, library);
 		const episodes = (show: StoredShow) => wantedEpisodeIds(show, defaultRule(show), pickedEpisodes);
 		const plan = planSync(library, { albums: new Set(), books: wanted, episodes }, presence, capsFor("Video (1st Gen.)"));
-		const info = await helper.info(ipod);
 		const outcome = await runSync(plan, {
 			helper,
 			converter,
@@ -437,7 +436,6 @@ describe.skipIf(!ready)("an Audiobookshelf book on a stand-in iPod", () => {
 			artDir: join(root, "art"),
 			planPath: join(root, "plan.json"),
 			mountpoint: ipod,
-			freeBytes: info.freeBytes ?? 0,
 			record,
 			onProgress: () => {},
 		});

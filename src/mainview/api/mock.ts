@@ -71,7 +71,7 @@ const plan: SyncPlan = {
 	skipped: ["Old Song: It's copy-protected (DRM), so no iPod outside iTunes can play it."],
 	addBytes: 897_000_000,
 	removeBytes: 51_000_000,
-	tooBig: false,
+	shortBy: 0,
 };
 
 const noDevice = new URLSearchParams(location.search).has("nodevice");
