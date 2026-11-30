@@ -1,0 +1,381 @@
+import IpabsCore
+import SwiftUI
+
+enum Screen: Hashable {
+	case settings
+	case kind(Kind)
+}
+
+/// Everything the menu-bar icon opens. Screens are a stack: the main one at the bottom.
+struct Popover: View {
+	@State private var path: [Screen] = []
+
+	var body: some View {
+		Group {
+			switch path.last {
+			case nil: Home { path.append($0) }
+			case .settings: SettingsScreen(open: { path.append($0) }, back: back)
+			case .kind(let kind): KindScreen(kind: kind, back: back)
+			}
+		}
+		.frame(width: 360)
+		.background(Palette.panel)
+		.foregroundStyle(Palette.ink)
+		.environment(\.colorScheme, .light)
+	}
+
+	private func back() {
+		path.removeLast()
+	}
+}
+
+/// The main screen: what the plugged-in iPod needs, a sync under way, or no iPod.
+struct Home: View {
+	@Environment(Engine.self) private var engine
+	let open: (Screen) -> Void
+
+	var body: some View {
+		if case .syncing(let progress) = engine.activity {
+			SyncingView(name: engine.ipod?.info.name ?? "iPod", progress: progress) { open(.settings) }
+		} else if let ipod = engine.ipod {
+			if ipod.isNew { NewIpodView(ipod: ipod, open: open) } else { ReadyView(ipod: ipod, open: open) }
+		} else {
+			NoIpodView(open: open)
+		}
+	}
+}
+
+/// A kind, where it comes from, and what's wrong with it or how much it changes.
+struct KindRow: View {
+	@Environment(Engine.self) private var engine
+	let kind: Kind
+	var count = 0
+	/// Offer to ask a server that couldn't be reached again.
+	var retry = false
+	let open: () -> Void
+
+	var body: some View {
+		let problem = engine.problems[kind]
+		let unreachable = retry && problem?.hasPrefix("Can't reach") == true
+		Button(action: open) {
+			HStack(spacing: 12) {
+				KindTile(kind: kind)
+				VStack(alignment: .leading, spacing: 1) {
+					Text(kind.title).font(.system(size: 14, weight: .semibold))
+					if let problem {
+						Label(problem, systemImage: "exclamationmark.triangle")
+							.font(.system(size: 12.5))
+							.foregroundStyle(Palette.warning)
+							.lineLimit(1)
+					} else {
+						Text(engine.settings.source(for: kind)?.label ?? "Off")
+							.font(.system(size: 12.5))
+							.foregroundStyle(Palette.secondary)
+					}
+				}
+				Spacer(minLength: 8)
+				if unreachable {
+					Button("Retry") { Task { await engine.retry() } }.buttonStyle(.small)
+				}
+				if count > 0 { Badge(count: count, kind: kind) }
+				Chevron()
+			}
+			.padding(.leading, 12)
+			.padding(.trailing, 10)
+			.frame(minHeight: 58)
+			.background(unreachable ? Palette.warningBackground : Color.clear)
+			.contentShape(Rectangle())
+		}
+		.buttonStyle(.plain)
+	}
+}
+
+struct KindRows: View {
+	var counts: [Kind: Int] = [:]
+	var retry = false
+	let open: (Screen) -> Void
+
+	var body: some View {
+		Card {
+			ForEach(Array(Kind.allCases.enumerated()), id: \.element) { index, kind in
+				if index > 0 { RowDivider() }
+				KindRow(kind: kind, count: counts[kind] ?? 0, retry: retry) { open(.kind(kind)) }
+			}
+		}
+	}
+}
+
+/// An iPod that's been synced before: what a sync would change, and the buttons to sync or eject.
+struct ReadyView: View {
+	@Environment(Engine.self) private var engine
+	let ipod: ConnectedIpod
+	let open: (Screen) -> Void
+
+	var body: some View {
+		VStack(spacing: 0) {
+			HomeHeader(title: ipod.info.name, subtitle: status.text, dot: status.dot) { open(.settings) }
+			VStack(spacing: 12) {
+				StorageBar(ipod: ipod)
+				if let message = ipod.info.writeBlocker ?? engine.failure { Notice(message: message) }
+				KindRows(counts: engine.changes, open: open)
+				HStack(spacing: 8) {
+					Button { Task { await engine.sync() } } label: {
+						Label("Sync now", systemImage: "arrow.triangle.2.circlepath")
+					}
+					.buttonStyle(PrimaryButton())
+					.disabled(engine.activity != .idle || ipod.info.writeBlocker != nil)
+					Button { Task { await engine.eject() } } label: {
+						Label("Eject", systemImage: "eject")
+					}
+					.buttonStyle(SecondaryButton())
+					.disabled(engine.activity != .idle)
+				}
+			}
+			.padding(14)
+		}
+	}
+
+	private var status: (text: String, dot: Color?) {
+		if engine.activity == .reading { return ("Reading…", nil) }
+		if ipod.info.writeBlocker != nil { return ("Can't be synced", Palette.pending) }
+		if let held = engine.held { return ("\(Kind.music.items(held)) to take off · sync to go ahead", Palette.pending) }
+		if engine.failure != nil { return ("Didn't sync", Palette.pending) }
+		let total = engine.changes.values.reduce(0, +)
+		return total == 0 ? ("Up to date", nil) : ("\(total) \(total == 1 ? "change" : "changes") to sync", Palette.pending)
+	}
+}
+
+/// How full the iPod is, by kind.
+struct StorageBar: View {
+	let ipod: ConnectedIpod
+
+	var body: some View {
+		let total = Double(max(ipod.info.totalBytes, 1))
+		let bytes = ipod.bytes
+		let used = max(0, ipod.info.totalBytes - ipod.info.freeBytes)
+		let other = max(0, used - bytes.values.reduce(0, +))
+		HStack(spacing: 10) {
+			GeometryReader { geometry in
+				HStack(spacing: 2) {
+					ForEach(Kind.allCases, id: \.self) { kind in
+						if let size = bytes[kind], size > 0 {
+							Rectangle().fill(kind.bar).frame(width: max(2, geometry.size.width * Double(size) / total))
+						}
+					}
+					if other > 0 { Rectangle().fill(Palette.chevron).frame(width: max(2, geometry.size.width * Double(other) / total)) }
+					Spacer(minLength: 0)
+				}
+			}
+			.frame(height: 8)
+			.background(Palette.line)
+			.clipShape(Capsule())
+			Text("\(formatBytes(ipod.info.freeBytes)) free").font(.system(size: 12.5)).foregroundStyle(Palette.muted)
+		}
+		.accessibilityElement(children: .ignore)
+		.accessibilityLabel("Storage: \(formatBytes(used)) used, \(formatBytes(ipod.info.freeBytes)) free")
+	}
+}
+
+/// No iPod plugged in: how the last sync went, and whether the sources can be reached.
+struct NoIpodView: View {
+	@Environment(Engine.self) private var engine
+	let open: (Screen) -> Void
+
+	var body: some View {
+		VStack(spacing: 0) {
+			HomeHeader(title: "No iPod", subtitle: subtitle, plugged: false) { open(.settings) }
+			VStack(spacing: 12) {
+				if let failure = engine.failure { Notice(message: failure) }
+				if let last = engine.settings.lastSync { LastSyncCard(last: last) }
+				KindRows(retry: true, open: open)
+			}
+			.padding(14)
+		}
+	}
+
+	private var subtitle: String {
+		if engine.activity == .reading { return "Reading the iPod…" }
+		return engine.settings.syncWhenPluggedIn ? "Syncs when you plug it in" : "Plug in your iPod to sync"
+	}
+}
+
+struct LastSyncCard: View {
+	let last: LastSync
+
+	var body: some View {
+		HStack(alignment: .top, spacing: 12) {
+			DoneMark().padding(.top, 2)
+			VStack(alignment: .leading, spacing: 1) {
+				Text("Synced \(when)").font(.system(size: 14, weight: .semibold))
+				Text(what).font(.system(size: 12.5)).foregroundStyle(Palette.secondary)
+				if let first = last.failures.first {
+					Text(last.failures.count == 1 ? first : "\(last.failures.count) didn't sync. \(first)")
+						.font(.system(size: 12.5))
+						.foregroundStyle(Palette.warning)
+						.fixedSize(horizontal: false, vertical: true)
+				}
+			}
+			Spacer(minLength: 0)
+		}
+		.padding(.horizontal, 14)
+		.padding(.vertical, 10)
+		.frame(minHeight: 56)
+		.background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+		.overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line))
+	}
+
+	/// "today 16:44", "yesterday 9:02", "3 Nov 18:10".
+	private var when: String {
+		let time = last.date.formatted(date: .omitted, time: .shortened)
+		let calendar = Calendar.current
+		if calendar.isDateInToday(last.date) { return "today \(time)" }
+		if calendar.isDateInYesterday(last.date) { return "yesterday \(time)" }
+		return "\(last.date.formatted(.dateTime.day().month())) \(time)"
+	}
+
+	private var what: String {
+		let parts = [
+			last.added > 0 ? "\(last.added) added" : nil,
+			last.removed > 0 ? "\(last.removed) removed" : nil,
+			last.plays > 0 ? "\(last.plays) \(last.plays == 1 ? "play" : "plays") synced" : nil,
+		].compactMap { $0 }
+		return parts.isEmpty ? "Nothing changed" : parts.joined(separator: " · ")
+	}
+}
+
+/// An iPod plugged in for the first time: what would go on it, and whether to sync it.
+struct NewIpodView: View {
+	@Environment(Engine.self) private var engine
+	let ipod: ConnectedIpod
+	let open: (Screen) -> Void
+	@State private var auto = true
+
+	var body: some View {
+		let kinds = Kind.allCases.filter { engine.settings.source(for: $0) != nil }
+		let total = kinds.reduce(Int64(0)) { $0 + engine.bytes($1) }
+		VStack(spacing: 0) {
+			HomeHeader(title: "New iPod", subtitle: "\(formatBytes(ipod.info.freeBytes)) free") { open(.settings) }
+			VStack(alignment: .leading, spacing: 12) {
+				Text("Sync this iPod?").font(.system(size: 19, weight: .semibold)).padding(.horizontal, 2)
+				if let blocker = ipod.info.writeBlocker { Notice(message: blocker) }
+				if kinds.isEmpty {
+					Button("Choose what goes on it") { open(.settings) }.buttonStyle(SecondaryButton(wide: true))
+				} else {
+					Card {
+						ForEach(kinds, id: \.self) { kind in
+							HStack(spacing: 12) {
+								KindTile(kind: kind, size: 30)
+								Text(kind.title).font(.system(size: 14, weight: .semibold))
+								Spacer()
+								Text(formatBytes(engine.bytes(kind))).font(.system(size: 13)).monospacedDigit().foregroundStyle(Palette.muted)
+							}
+							.padding(.leading, 12)
+							.padding(.trailing, 14)
+							.frame(minHeight: 48)
+							RowDivider()
+						}
+						HStack {
+							Text(total <= ipod.info.freeBytes ? "Fits" : "Doesn't fit").foregroundStyle(total <= ipod.info.freeBytes ? Palette.muted : Palette.warning)
+							Spacer()
+							Text("\(formatBytes(total)) of \(formatBytes(ipod.info.freeBytes))").fontWeight(.semibold).monospacedDigit()
+						}
+						.font(.system(size: 13))
+						.padding(.horizontal, 14)
+						.frame(minHeight: 42)
+						.background(Palette.footer)
+					}
+				}
+				if engine.removals == 0 {
+					Label("Songs already on it stay.", systemImage: "checkmark")
+						.font(.system(size: 13))
+						.foregroundStyle(Palette.good)
+						.padding(.horizontal, 2)
+				} else {
+					Label("\(Kind.music.items(engine.removals).capitalizedFirst) ipabs put on it before \(engine.removals == 1 ? "comes" : "come") off.", systemImage: "exclamationmark.triangle")
+						.font(.system(size: 13))
+						.foregroundStyle(Palette.warning)
+						.padding(.horizontal, 2)
+				}
+				Card { SwitchRow(title: "Sync whenever it's plugged in", isOn: $auto) }
+				HStack(spacing: 8) {
+					Button { Task { await engine.setUpIpod(syncWhenPluggedIn: auto) } } label: {
+						Label("Sync now", systemImage: "arrow.triangle.2.circlepath")
+					}
+					.buttonStyle(PrimaryButton())
+					.disabled(kinds.isEmpty || ipod.info.writeBlocker != nil || engine.activity != .idle)
+					Button("Not this iPod") { Task { await engine.dismissIpod() } }.buttonStyle(SecondaryButton())
+				}
+			}
+			.padding(.horizontal, 14)
+			.padding(.top, 16)
+			.padding(.bottom, 14)
+		}
+	}
+}
+
+/// A sync under way, step by step.
+struct SyncingView: View {
+	let name: String
+	let progress: SyncProgress
+	let settings: () -> Void
+
+	var body: some View {
+		VStack(spacing: 0) {
+			HomeHeader(title: name, subtitle: "Syncing · don't unplug", dot: Palette.syncing, settings: settings)
+			Card {
+				ForEach(Array(progress.steps.enumerated()), id: \.offset) { index, step in
+					row(step, state: state(index))
+				}
+			}
+			.padding(14)
+		}
+	}
+
+	private enum State { case done, current, waiting }
+
+	private func state(_ index: Int) -> State {
+		let current = progress.steps.firstIndex(of: progress.step) ?? 0
+		return index < current ? .done : index == current ? .current : .waiting
+	}
+
+	@ViewBuilder
+	private func row(_ step: SyncProgress.Step, state: State) -> some View {
+		HStack(alignment: state == .current && step == .copying ? .top : .center, spacing: 11) {
+			switch state {
+			case .done: DoneMark()
+			case .current: ProgressView().controlSize(.small).frame(width: 22, height: 22)
+			case .waiting: Circle().strokeBorder(Palette.buttonLine, lineWidth: 2).frame(width: 17, height: 17).frame(width: 22, height: 22)
+			}
+			VStack(alignment: .leading, spacing: 7) {
+				Text(title(step, state)).font(.system(size: 14, weight: state == .current ? .semibold : .regular))
+					.foregroundStyle(state == .waiting ? Palette.muted : Palette.ink)
+				if state == .current, step == .copying, progress.total > 0 {
+					ProgressView(value: Double(progress.done), total: Double(progress.total)).tint(Palette.accent)
+				}
+			}
+			Spacer(minLength: 0)
+		}
+		.padding(.horizontal, 14)
+		.padding(.vertical, state == .current ? 11 : 0)
+		.frame(minHeight: 44)
+		.background(state == .current ? Palette.selected : Color.clear)
+		.accessibilityElement(children: .combine)
+	}
+
+	private func title(_ step: SyncProgress.Step, _ state: State) -> String {
+		switch step {
+		case .progress: state == .done ? "Progress synced with Audiobookshelf" : "Syncing progress with Audiobookshelf"
+		case .plays: state == .done ? "\(progress.plays) \(progress.plays == 1 ? "play" : "plays") synced with Navidrome" : "Syncing plays with Navidrome"
+		case .copying:
+			switch state {
+			case .done: "Copied"
+			case .waiting: "Copying"
+			case .current where progress.total == 0: "Copying"
+			case .current where progress.preparing: "Getting \(min(progress.done + 1, progress.total)) of \(progress.total) ready"
+			case .current: "Copying \(progress.done) of \(progress.total)"
+			}
+		case .writing: "Writing to the iPod"
+		case .ejecting: "Ejecting"
+		}
+	}
+}

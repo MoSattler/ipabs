@@ -1,0 +1,550 @@
+import Foundation
+import Observation
+
+/// Where sign-ins are kept: the system keychain on a Mac.
+public protocol SecretStore: Sendable {
+	func get(_ account: String) -> String?
+	func set(_ value: String, for account: String) throws
+	func delete(_ account: String)
+}
+
+/// A plugged-in iPod, as last read.
+public struct ConnectedIpod: Sendable {
+	public var info: IpodInfo
+	public var tracks: [IpodTrack]
+	public var playlists: [IpodPlaylist]
+	public var record: DeviceRecord
+
+	/// Plugged in for the first time: the user hasn't said whether to sync it.
+	public var isNew: Bool { record.autoSync == nil }
+
+	/// Room each kind takes on it. The rest of the used space is everything else.
+	public var bytes: [Kind: Int64] {
+		var bytes: [Kind: Int64] = [:]
+		for track in tracks {
+			switch track.kind {
+			case .music: bytes[.music, default: 0] += track.size
+			case .audiobook: bytes[.audiobook, default: 0] += track.size
+			case .podcast: bytes[.podcast, default: 0] += track.size
+			case .video: break
+			}
+		}
+		return bytes
+	}
+}
+
+/// What the app is doing.
+public enum Activity: Equatable, Sendable {
+	case idle
+	/// Reading the iPod and asking the sources what they have.
+	case reading
+	case syncing(SyncProgress)
+}
+
+public struct SyncProgress: Equatable, Sendable {
+	public enum Step: Equatable, Sendable {
+		/// Where you are in books and episodes, to Audiobookshelf.
+		case progress
+		/// Plays, to Navidrome.
+		case plays
+		case copying
+		case writing
+		case ejecting
+	}
+
+	/// The steps this sync takes, in order.
+	public var steps: [Step]
+	public var step: Step
+	/// Getting files ready (downloads, conversions) before copying them.
+	public var preparing = false
+	/// How many of how many, while preparing and copying.
+	public var done = 0
+	public var total = 0
+	/// Plays sent.
+	public var plays = 0
+}
+
+/// The app without its window: settings, sources and the plugged-in iPod, and what's done
+/// with them. The menu-bar app shows it and calls in.
+@MainActor @Observable
+public final class Engine {
+	/// An automatic sync that would take more than this many tracks off the iPod waits for the user.
+	public static let holdAbove = 50
+
+	public private(set) var settings: Settings
+	/// The plugged-in iPod, once read.
+	public private(set) var ipod: ConnectedIpod?
+	public private(set) var activity: Activity = .idle
+	/// Why the iPod couldn't be read, synced or ejected.
+	public private(set) var failure: String?
+	/// An automatic sync waiting for the user, with how many tracks it would take off the iPod.
+	public private(set) var held: Int?
+	/// What a sync would change, by kind: tracks to add or take off, places to move, plays to send.
+	public private(set) var changes: [Kind: Int] = [:]
+	/// How many tracks a sync would take off the iPod.
+	public private(set) var removals = 0
+	/// What each source has, for the settings, even when it can't be asked right now.
+	public private(set) var listings: [SourceName: Catalog] = [:]
+	public private(set) var tools = Tools(ffmpeg: nil, ffprobe: nil, audioToolbox: false)
+
+	private let paths: AppPaths
+	private let secrets: SecretStore
+	/// Where disks are mounted: "/Volumes" on a Mac.
+	private let volumes: [String]
+	private let ejectVolume: @Sendable (String) async throws -> Void
+	private var sources: [SourceName: any Source] = [:]
+	/// The catalogs of the sources that answered: only these change the iPod.
+	private var catalogs: [SourceName: Catalog] = [:]
+	private var sourceErrors: [SourceName: String] = [:]
+	@ObservationIgnored private var library = Catalog()
+	@ObservationIgnored private var presence = Presence()
+	@ObservationIgnored private var plan = Plan()
+	/// The mountpoint of an iPod the user said not to sync, until it's unplugged.
+	@ObservationIgnored private var dismissed: String?
+	@ObservationIgnored private var volumesChangedMeanwhile = false
+
+	public init(paths: AppPaths, secrets: SecretStore, volumes: [String], eject: @escaping @Sendable (String) async throws -> Void) {
+		self.paths = paths
+		self.secrets = secrets
+		self.volumes = volumes
+		ejectVolume = eject
+		settings = JSONFile.read(Settings.self, from: paths.data.appendingPathComponent("settings.json")) ?? Settings()
+	}
+
+	/// What's wrong with each kind's source, such as "Can't reach Navidrome".
+	public var problems: [Kind: String] {
+		var problems: [Kind: String] = [:]
+		for kind in Kind.allCases {
+			guard let name = settings.source(for: kind) else { continue }
+			if sources[name] == nil {
+				problems[kind] = "Not signed in"
+			} else if (name == .musicFolders && settings.musicFolders.isEmpty) || (name == .audiobookFolders && settings.audiobookFolders.isEmpty) {
+				problems[kind] = "No folder yet"
+			} else if let error = sourceErrors[name] {
+				problems[kind] = error
+			}
+		}
+		return problems
+	}
+
+	public var needsYou: Bool { ipod?.isNew == true || held != nil || failure != nil }
+
+	/// Navidrome's playlists, Starred first.
+	public var playlists: [LibraryPlaylist] { listings[.navidrome]?.playlists ?? [] }
+
+	// MARK: - Starting, and iPods coming and going
+
+	public func start() async {
+		tools = await Tools.find()
+		sources[.musicFolders] = MusicFolders(folders: settings.musicFolders, cacheURL: paths.cache.appendingPathComponent("music.json"), tools: tools)
+		sources[.audiobookFolders] = AudiobookFolders(
+			folders: settings.audiobookFolders,
+			cacheURL: paths.cache.appendingPathComponent("audiobooks.json"),
+			progressURL: paths.data.appendingPathComponent("audiobook-progress.json"),
+			tools: tools
+		)
+		if let account = settings.navidrome, let key = secrets.get(SourceName.navidrome.rawValue), let client = try? NavidromeClient(url: account.url, apiKey: key) {
+			sources[.navidrome] = NavidromeSource(client: client, cacheDir: cacheDir(.navidrome))
+		}
+		if let account = settings.audiobookshelf, let saved = secrets.get(SourceName.audiobookshelf.rawValue),
+		   let session = try? JSONDecoder().decode(AbsSession.self, from: Data(saved.utf8)) {
+			_ = try? useAudiobookshelf(url: account.url, session: session)
+		}
+		for (name, source) in sources { listings[name] = await source.catalog() }
+		await volumesChanged()
+		if ipod == nil {
+			await ask(nil)
+			relocate()
+		}
+	}
+
+	/// Looks for a plugged-in iPod. Call it at start, and whenever a disk mounts or unmounts.
+	public func volumesChanged() async {
+		guard activity == .idle else {
+			volumesChangedMeanwhile = true
+			return
+		}
+		let mounts = Ipod.find(in: volumes)
+		if let dismissed, !mounts.contains(where: { $0.mountpoint == dismissed }) { self.dismissed = nil }
+		if let ipod, mounts.contains(where: { $0.mountpoint == ipod.info.mountpoint }) { return }
+		if ipod != nil || failure != nil {
+			ipod = nil
+			held = nil
+			failure = nil
+			relocate()
+		}
+		if let mount = mounts.first(where: { $0.mountpoint != dismissed }) { await load(mount.mountpoint) }
+	}
+
+	private func load(_ mountpoint: String) async {
+		activity = .reading
+		async let asked: Void = ask(nil)
+		do {
+			ipod = try await read(mountpoint)
+		} catch {
+			failure = "Couldn't read the iPod: \(error.localizedDescription)"
+		}
+		await asked
+		activity = .idle
+		relocate()
+		if let ipod, ipod.record.autoSync == true, settings.syncWhenPluggedIn, ipod.info.writeBlocker == nil {
+			if plan.removes.count > Self.holdAbove { held = plan.removes.count } else { await sync() }
+		}
+		await catchUpOnVolumes()
+	}
+
+	private func read(_ mountpoint: String) async throws -> ConnectedIpod {
+		try await IpodQueue.run {
+			let contents = try Ipod.read(at: mountpoint)
+			return ConnectedIpod(info: Ipod.info(at: mountpoint), tracks: contents.tracks, playlists: contents.playlists, record: DeviceRecord.read(mountpoint))
+		}
+	}
+
+	/// Reads the iPod again after a sync, if it's still there.
+	private func reload(_ mountpoint: String) async {
+		guard ipod?.info.mountpoint == mountpoint else { return }
+		if let fresh = try? await read(mountpoint) { ipod = fresh }
+		relocate()
+	}
+
+	private func catchUpOnVolumes() async {
+		guard volumesChangedMeanwhile else { return }
+		volumesChangedMeanwhile = false
+		await volumesChanged()
+	}
+
+	/// The answer for a new iPod: whether to sync it whenever it's plugged in. Syncs it now.
+	public func setUpIpod(syncWhenPluggedIn: Bool) async {
+		guard var ipod, activity == .idle else { return }
+		ipod.record.autoSync = syncWhenPluggedIn
+		self.ipod = ipod
+		let record = ipod.record
+		let mountpoint = ipod.info.mountpoint
+		try? await IpodQueue.run { try record.write(mountpoint) }
+		await sync()
+	}
+
+	/// "Not this iPod": it's left alone until it's unplugged. Another plugged-in iPod takes its place.
+	public func dismissIpod() async {
+		guard let ipod, activity == .idle else { return }
+		dismissed = ipod.info.mountpoint
+		self.ipod = nil
+		held = nil
+		failure = nil
+		relocate()
+		await volumesChanged()
+	}
+
+	public func eject() async {
+		guard let ipod, activity == .idle else { return }
+		do {
+			try await ejectVolume(ipod.info.mountpoint)
+			self.ipod = nil
+			held = nil
+			failure = nil
+			relocate()
+		} catch {
+			failure = "Couldn't eject the iPod: \(error.localizedDescription)"
+		}
+	}
+
+	// MARK: - Sources
+
+	/// Asks the sources the kinds come from what they have now, again.
+	public func retry() async {
+		await ask(nil)
+		relocate()
+	}
+
+	/// Asks sources what they have; nil asks every source a kind comes from. Those that answer change the iPod.
+	private func ask(_ only: Set<SourceName>?) async {
+		let names = Set(Kind.allCases.compactMap(settings.source(for:))).filter { only?.contains($0) ?? true }
+		let asked = names.compactMap { name in sources[name].map { (name, $0) } }
+		await withTaskGroup(of: (SourceName, String?).self) { group in
+			for (name, source) in asked {
+				group.addTask {
+					do {
+						try await source.refresh()
+						return (name, nil)
+					} catch is Unreachable {
+						return (name, "Can't reach \(name.title)")
+					} catch {
+						return (name, error.localizedDescription)
+					}
+				}
+			}
+			for await (name, error) in group {
+				guard let source = sources[name] else { continue }
+				let catalog = await source.catalog()
+				listings[name] = catalog
+				sourceErrors[name] = error
+				catalogs[name] = error == nil ? catalog : nil
+			}
+		}
+	}
+
+	private func cacheDir(_ name: SourceName) -> URL {
+		paths.cache.appendingPathComponent(name.rawValue)
+	}
+
+	/// Signs in to Navidrome with an API key (Navidrome 0.65 and later).
+	public func signInToNavidrome(url: String, apiKey: String) async throws {
+		let client = try NavidromeClient(url: url, apiKey: apiKey)
+		let username = try await client.username()
+		try secrets.set(apiKey, for: SourceName.navidrome.rawValue)
+		settings.navidrome = ServerAccount(url: client.address.absoluteString, username: username)
+		save()
+		sources[.navidrome] = NavidromeSource(client: client, cacheDir: cacheDir(.navidrome))
+		await ask([.navidrome])
+		relocate()
+	}
+
+	/// Signs in to Audiobookshelf with a username and password. Only the session it gives is kept.
+	public func signInToAudiobookshelf(url: String, username: String, password: String) async throws {
+		let (name, session) = try await AudiobookshelfClient.signIn(url: url, username: username, password: password)
+		try await connectAudiobookshelf(url: url, username: name, session: session)
+	}
+
+	/// Signs in to Audiobookshelf through its single sign-on. `browser` shows the sign-in page
+	/// and returns the address it came back to.
+	public func signInToAudiobookshelf(url: String, redirectURI: String, browser: (URL) async throws -> URL) async throws {
+		let (name, session) = try await AudiobookshelfClient.signInWithBrowser(url: url, redirectURI: redirectURI, open: browser)
+		try await connectAudiobookshelf(url: url, username: name, session: session)
+	}
+
+	private func connectAudiobookshelf(url: String, username: String, session: AbsSession) async throws {
+		try secrets.set(String(decoding: try JSONEncoder().encode(session), as: UTF8.self), for: SourceName.audiobookshelf.rawValue)
+		let client = try useAudiobookshelf(url: url, session: session)
+		settings.audiobookshelf = ServerAccount(url: client.address.absoluteString, username: username)
+		save()
+		await ask([.audiobookshelf])
+		relocate()
+	}
+
+	private func useAudiobookshelf(url: String, session: AbsSession) throws -> AudiobookshelfClient {
+		let secrets = self.secrets
+		let client = try AudiobookshelfClient(url: url, session: session) { renewed in
+			// The renewed session replaces the old one, which no longer works.
+			if let data = try? JSONEncoder().encode(renewed) {
+				try? secrets.set(String(decoding: data, as: UTF8.self), for: SourceName.audiobookshelf.rawValue)
+			}
+		}
+		sources[.audiobookshelf] = AudiobookshelfSource(client: client, cacheDir: cacheDir(.audiobookshelf))
+		return client
+	}
+
+	/// Ends the session and forgets the server, with its downloads. What it put on the iPod stays.
+	public func signOut(_ name: SourceName) async {
+		if let source = sources[name] as? AudiobookshelfSource { await source.signOut() }
+		sources[name] = nil
+		catalogs[name] = nil
+		listings[name] = nil
+		sourceErrors[name] = nil
+		secrets.delete(name.rawValue)
+		switch name {
+		case .navidrome: settings.navidrome = nil
+		case .audiobookshelf: settings.audiobookshelf = nil
+		case .musicFolders, .audiobookFolders: break
+		}
+		save()
+		try? FileManager.default.removeItem(at: cacheDir(name))
+		relocate()
+	}
+
+	// MARK: - Settings
+
+	/// Changes the settings: what goes on the iPod, and from where.
+	public func update(_ change: (inout Settings) -> Void) async {
+		let before = settings
+		change(&settings)
+		guard settings != before else { return }
+		save()
+		var stale = Set<SourceName>()
+		if settings.musicFolders != before.musicFolders, let source = sources[.musicFolders] as? MusicFolders {
+			await source.setFolders(settings.musicFolders)
+			stale.insert(.musicFolders)
+		}
+		if settings.audiobookFolders != before.audiobookFolders, let source = sources[.audiobookFolders] as? AudiobookFolders {
+			await source.setFolders(settings.audiobookFolders)
+			stale.insert(.audiobookFolders)
+		}
+		// A source that's newly in use is asked first.
+		for kind in Kind.allCases {
+			if let name = settings.source(for: kind), catalogs[name] == nil { stale.insert(name) }
+		}
+		for name in stale { catalogs[name] = nil }
+		relocate()
+		if !stale.isEmpty {
+			await ask(stale)
+			relocate()
+		}
+	}
+
+	private func save() {
+		try? JSONFile.write(settings, to: paths.data.appendingPathComponent("settings.json"))
+	}
+
+	/// Roughly how much room a kind takes on the iPod with the settings as they are, or as `change` makes them.
+	public func bytes(_ kind: Kind, with change: (inout Settings) -> Void = { _ in }) -> Int64 {
+		var settings = self.settings
+		change(&settings)
+		return Planner.wantedBytes(Planner.library(listings, settings: settings), settings: settings, caps: Caps.forGeneration(ipod?.info.generation))[kind] ?? 0
+	}
+
+	/// How many of a kind's tracks on the plugged-in iPod came from its source; nil without an iPod.
+	public func syncedCount(_ kind: Kind) -> Int? {
+		guard let ipod, let source = settings.source(for: kind) else { return nil }
+		let present = Set(ipod.tracks.map(\.dbid))
+		return ipod.record.items.filter { present.contains($0.key) && kindOfKey($0.value.key) == kind && sourceOfKey($0.value.key) == source }.count
+	}
+
+	// MARK: - Syncing
+
+	/// Matches the iPod to the sources and works out what a sync would do.
+	private func relocate() {
+		library = Planner.library(catalogs, settings: settings)
+		guard let ipod else {
+			presence = Presence()
+			plan = Plan()
+			changes = [:]
+			removals = 0
+			return
+		}
+		presence = Planner.locate(tracks: ipod.tracks, playlists: ipod.playlists, record: ipod.record, library: library)
+		plan = Planner.plan(library: library, settings: settings, ready: Set(catalogs.keys), presence: presence, caps: Caps.forGeneration(ipod.info.generation))
+		var changes: [Kind: Int] = [:]
+		for kind in Kind.allCases { changes[kind] = plan.count(kind) }
+		for change in Listening.changes(library, presence).toSources { changes[change.item.kind, default: 0] += 1 }
+		changes[.music, default: 0] += newPlays().plays.count
+		self.changes = changes
+		removals = plan.removes.count
+	}
+
+	private func newPlays() -> (plays: [Plays.New], counted: [String: Int]) {
+		let sources = sources
+		return Plays.new(library, presence, sent: ipod?.record.plays ?? [:]) { sources[$0]?.takesPlays ?? false }
+	}
+
+	private var converter: Converter? {
+		tools.ffmpeg.map { Converter(ffmpeg: $0, ffprobe: tools.ffprobe, cacheDir: paths.cache.appendingPathComponent("converted"), audioToolbox: tools.audioToolbox) }
+	}
+
+	/// Syncs the plugged-in iPod: where you are in books and episodes, and plays, go to their
+	/// sources; then the iPod gets what the rules pick from each kind's source.
+	public func sync() async {
+		guard var ipod, activity == .idle, ipod.info.writeBlocker == nil else { return }
+		held = nil
+		failure = nil
+		let mountpoint = ipod.info.mountpoint
+		let back = Listening.changes(library, presence)
+		let plays = newPlays()
+		var progress = SyncProgress(steps: [], step: .copying)
+		if back.toSources.contains(where: { $0.item.source == .audiobookshelf }) { progress.steps.append(.progress) }
+		if !plays.plays.isEmpty { progress.steps.append(.plays) }
+		progress.steps += [.copying, .writing]
+		if settings.ejectWhenDone { progress.steps.append(.ejecting) }
+		progress.step = progress.steps[0]
+		activity = .syncing(progress)
+
+		var failures: [String] = []
+		var record = ipod.record
+		for change in back.toSources {
+			guard let source = sources[change.item.source] else { continue }
+			do {
+				try await source.saveProgress(change.spot, for: change.item)
+				record.listening[change.dbid] = change.spot
+			} catch {
+				failures.append("\(change.item.title): \(error.localizedDescription)")
+				if error is Unreachable { break }
+			}
+		}
+		for (dbid, spot) in back.agreed { record.listening[dbid] = spot }
+		if !plays.plays.isEmpty {
+			progress.step = .plays
+			activity = .syncing(progress)
+		}
+		for play in plays.plays {
+			guard let source = sources[play.track.source] else { continue }
+			do {
+				try await source.savePlays(play.count, lastPlayedAt: play.lastPlayedAt, for: play.track)
+				record.plays[play.dbid] = play.total
+				progress.plays += play.count
+			} catch {
+				failures.append("Plays of \(play.track.title): \(error.localizedDescription)")
+				if error is Unreachable { break }
+			}
+		}
+		for (dbid, count) in plays.counted { record.plays[dbid] = count }
+
+		// The sources took the iPod's places, which can change what the rules pick: a finished book comes off.
+		for name in Set(back.toSources.map(\.item.source)) where catalogs[name] != nil {
+			if let source = sources[name] { catalogs[name] = await source.catalog() }
+		}
+		ipod.record = record
+		self.ipod = ipod
+		relocate()
+
+		progress.step = .copying
+		activity = .syncing(progress)
+		let outcome: Syncer.Outcome
+		do {
+			outcome = try await Syncer.run(plan, Syncer.Context(
+				mountpoint: mountpoint,
+				freeBytes: ipod.info.freeBytes,
+				record: record,
+				converter: converter,
+				artDir: ipod.info.supportsArtwork ? paths.cache.appendingPathComponent("covers") : nil,
+				sources: sources,
+				progress: { [weak self] stage, done, total in Task { @MainActor in self?.report(stage, done, total) } }
+			))
+		} catch {
+			failure = error.localizedDescription
+			activity = .idle
+			await reload(mountpoint)
+			await catchUpOnVolumes()
+			return
+		}
+		failures += outcome.failures
+		if outcome.full { failures.insert("The iPod is full, so not everything was copied.", at: 0) }
+		settings.lastSync = LastSync(date: Date(), added: outcome.added.values.reduce(0, +), removed: outcome.removed, plays: progress.plays, failures: failures)
+		save()
+		ipod.record = outcome.record
+		self.ipod = ipod
+
+		if settings.ejectWhenDone {
+			progress.step = .ejecting
+			activity = .syncing(progress)
+			do {
+				try await ejectVolume(mountpoint)
+				self.ipod = nil
+				activity = .idle
+				relocate()
+				await catchUpOnVolumes()
+				return
+			} catch {
+				failure = "Couldn't eject the iPod: \(error.localizedDescription)"
+			}
+		}
+		if failure == nil, let first = failures.first {
+			failure = failures.count == 1 ? first : "\(failures.count) items didn't sync. \(first)"
+		}
+		activity = .idle
+		await reload(mountpoint)
+		await catchUpOnVolumes()
+	}
+
+	private func report(_ stage: Syncer.Stage, _ done: Int, _ total: Int) {
+		guard case .syncing(var progress) = activity, progress.step == .copying || progress.step == .writing else { return }
+		switch stage {
+		case .preparing, .copying:
+			// Progress reports can arrive late: they never move a sync back a step.
+			guard progress.step == .copying else { return }
+			progress.preparing = stage == .preparing
+			progress.done = done
+			progress.total = total
+		case .writing:
+			progress.step = .writing
+		}
+		activity = .syncing(progress)
+	}
+}
