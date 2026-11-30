@@ -36,11 +36,7 @@ ipabs lives in the menu bar. Plug in the iPod and it syncs: what you listened to
 brew install ffmpeg glib gdk-pixbuf libplist libxml2
 ```
 
-Download `macos-arm64-ipabs.dmg` from the [latest release](https://github.com/MoSattler/ipabs/releases/latest) and drag ipabs into Applications. ipabs isn't code-signed, so macOS refuses a copy taken straight from the DMG until you run this once:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/ipabs.app
-```
+Download `macos-arm64-ipabs.dmg` from the [latest release](https://github.com/MoSattler/ipabs/releases/latest) and drag ipabs into Applications.
 
 Then plug in the iPod with disk use turned on (in Finder: select the iPod and tick "Enable disk use").
 
