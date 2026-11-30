@@ -62,3 +62,15 @@ docs/                  The plan
 Versions come from the commit messages on `main` ([Conventional Commits](https://www.conventionalcommits.org)): `fix:` raises the patch version, `feat:` the minor version, and a breaking change (`feat!:`) also the minor version until 1.0. Other types release nothing, so write `feat:` and `fix:` subjects for the people who use ipabs.
 
 [release-please](https://github.com/googleapis/release-please) keeps a release PR open with the next version and its changelog. Merging it tags the version, publishes the GitHub release and attaches the macOS app (Apple Silicon) as a DMG, with install notes from `.github/release-notes.md`. Run the Release workflow by hand (Actions → Release → Run workflow) for a test build, kept on the run for 14 days. Pull requests that change `core/` or `mac/` run the tests and build the app.
+
+A release's app and DMG are signed with a Developer ID and the DMG is notarized by Apple, so the app opens like any downloaded app. Test and pull request builds are signed ad hoc. A release's build runs in the `release` environment (Settings → Environments), which only `main` may use. These secrets live in that environment, not in the repository, so other builds never see them; without them a release's build fails:
+
+| Secret | What it holds |
+| --- | --- |
+| `MACOS_CERTIFICATE` | The Developer ID Application certificate and its private key, exported from Keychain Access as a `.p12` file, in base64 |
+| `MACOS_CERTIFICATE_PASSWORD` | The password the `.p12` file was exported with |
+| `APPLE_API_KEY` | An App Store Connect team API key with the Developer role, which notarizes: the downloaded `.p8` file, in base64 |
+| `APPLE_API_KEY_ID` | That key's ID |
+| `APPLE_API_ISSUER` | The issuer ID shown above the team keys in App Store Connect |
+
+To sign a build on your own Mac, set `DEVELOPER_ID` to the identity that `security find-identity -v -p codesigning` shows (`DEVELOPER_ID="Developer ID Application: …" make -C mac dmg`). `NOTARY_KEY` (the `.p8` file's path), `NOTARY_KEY_ID` and `NOTARY_ISSUER` also have Apple notarize the DMG.

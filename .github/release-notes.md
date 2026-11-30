@@ -6,10 +6,4 @@
 brew install ffmpeg glib gdk-pixbuf libplist libxml2
 ```
 
-Download `macos-arm64-ipabs.dmg` below and drag ipabs into Applications. ipabs is not code-signed, so macOS refuses a copy taken straight from the DMG until you run this once:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/ipabs.app
-```
-
-ipabs lives in the menu bar.
+Download `macos-arm64-ipabs.dmg` below and drag ipabs into Applications. ipabs lives in the menu bar.
