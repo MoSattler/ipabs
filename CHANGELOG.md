@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.3.0](https://github.com/MoSattler/ipabs/compare/v0.2.0...v0.3.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* Navidrome needs version 0.65 or later. Servers connected with an earlier version have to be signed in to again.
+
+### Features
+
+* show each album's, book's and show's cover in the lists ([f5732b6](https://github.com/MoSattler/ipabs/commit/f5732b69c9d6fa5c4e0ddc3b0453937e89429566))
+* show each album's, book's and show's cover in the lists ([dbcad10](https://github.com/MoSattler/ipabs/commit/dbcad100f79256f54736d94c77949167db2d297d))
+* sign in to Audiobookshelf with SSO, and never keep passwords ([1477868](https://github.com/MoSattler/ipabs/commit/1477868351005d5bbf7516542e0c1d56e2cb4d68))
+
+
+### Bug Fixes
+
+* count a sync as finished only once its data is on the iPod ([31e3b52](https://github.com/MoSattler/ipabs/commit/31e3b5264f663536604d567a4632b13d82835a1d))
+* count a sync as finished only once its data is on the iPod ([31bfb40](https://github.com/MoSattler/ipabs/commit/31bfb40d560d68380ff84fa367f3f1bda27b8feb))
+
 ## [0.2.0](https://github.com/MoSattler/ipabs/compare/v0.1.0...v0.2.0) (2026-11-30)
 
 
