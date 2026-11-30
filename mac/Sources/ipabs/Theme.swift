@@ -32,6 +32,10 @@ enum Palette {
 	static let badge = Color(hex: 0x1A3A8F)
 	static let badgeBackground = Color(hex: 0xEEF3FD)
 	static let footer = Color(hex: 0xFAF9F7)
+	static let goodText = Color(hex: 0x1D4D35)
+	/// A step still to come.
+	static let ring = Color(hex: 0xC9C6BF)
+	static let segments = Color(hex: 0xF1EFEB)
 }
 
 extension Kind {
@@ -114,10 +118,13 @@ extension SourceName {
 }
 
 struct Card<Content: View>: View {
+	/// Room above the first row and below the last.
+	var inset: CGFloat = 0
 	@ViewBuilder var content: Content
 
 	var body: some View {
 		VStack(spacing: 0) { content }
+			.padding(.vertical, inset)
 			.background(Color.white)
 			.clipShape(RoundedRectangle(cornerRadius: 12))
 			.overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line))
@@ -268,7 +275,7 @@ struct HomeHeader: View {
 			}
 			Spacer(minLength: 0)
 			Button(action: settings) {
-				Image(systemName: "slider.horizontal.3")
+				Image(systemName: "switch.2")
 					.font(.system(size: 16))
 					.frame(width: 40, height: 40)
 					.background(Palette.headerButton, in: RoundedRectangle(cornerRadius: 10))
@@ -340,24 +347,25 @@ struct RadioRow<Extra: View>: View {
 	@ViewBuilder var extra: Extra
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 10) {
+		VStack(alignment: .leading, spacing: 0) {
 			Button(action: pick) {
-				HStack(spacing: 10) {
+				HStack(spacing: 11) {
 					Image(systemName: selected ? "largecircle.fill.circle" : "circle")
 						.font(.system(size: 16))
 						.foregroundStyle(selected ? Palette.accent : Palette.chevron)
-					Text(title).font(.system(size: 14, weight: selected ? .semibold : .regular))
+					Text(title).font(.system(size: 14, weight: .semibold))
 					Spacer(minLength: 8)
 					if let detail { Text(detail).font(.system(size: 13)).monospacedDigit().foregroundStyle(Palette.muted) }
 				}
+				.frame(minHeight: 48)
 				.contentShape(Rectangle())
 			}
 			.buttonStyle(.plain)
 			.accessibilityAddTraits(selected ? .isSelected : [])
-			if selected { extra.padding(.leading, 26) }
+			// Lined up under the title, past the radio button.
+			if selected { extra.padding(.leading, 27).padding(.bottom, 12) }
 		}
 		.padding(.horizontal, 14)
-		.padding(.vertical, 12)
 		.background(selected ? Palette.selected : Color.clear)
 	}
 }
@@ -365,6 +373,88 @@ struct RadioRow<Extra: View>: View {
 extension RadioRow where Extra == EmptyView {
 	init(title: String, detail: String? = nil, selected: Bool, pick: @escaping () -> Void) {
 		self.init(title: title, detail: detail, selected: selected, pick: pick) { EmptyView() }
+	}
+}
+
+/// One of a few values, as the design draws it: segments on a light track.
+struct Segmented<Value: Hashable>: View {
+	let options: [(label: String, value: Value)]
+	@Binding var selection: Value
+
+	var body: some View {
+		HStack(spacing: 2) {
+			ForEach(options.indices, id: \.self) { index in
+				let option = options[index]
+				let on = option.value == selection
+				Button { selection = option.value } label: {
+					Text(option.label)
+						.font(.system(size: 14, weight: on ? .semibold : .medium))
+						.foregroundStyle(on ? Palette.ink : Palette.muted)
+						.frame(maxWidth: .infinity, minHeight: 34)
+						.background {
+							if on {
+								RoundedRectangle(cornerRadius: 7).fill(Color.white).shadow(color: Palette.ink.opacity(0.18), radius: 1, y: 1)
+							}
+						}
+						.contentShape(Rectangle())
+				}
+				.buttonStyle(.plain)
+				.accessibilityAddTraits(on ? .isSelected : [])
+			}
+		}
+		.padding(3)
+		.background(Palette.segments, in: RoundedRectangle(cornerRadius: 9))
+	}
+}
+
+extension View {
+	/// The design's look for a text field: white, with a light border.
+	func field() -> some View {
+		textFieldStyle(.plain)
+			.font(.system(size: 13))
+			.padding(.horizontal, 10)
+			.frame(minHeight: 34)
+			.background(Color.white, in: RoundedRectangle(cornerRadius: 8))
+			.overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.buttonLine))
+	}
+}
+
+/// The design's spinner: a blue arc turning on a grey ring.
+struct ArcSpinner: View {
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+	@State private var turning = false
+
+	var body: some View {
+		ZStack {
+			Circle().stroke(Palette.buttonLine, lineWidth: 2.2)
+			Circle().trim(from: 0, to: 0.25)
+				.stroke(Palette.accent, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+				.rotationEffect(.degrees(turning ? 270 : -90))
+		}
+		.frame(width: 16.5, height: 16.5)
+		.frame(width: 22, height: 22)
+		.onAppear {
+			guard !reduceMotion else { return }
+			withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { turning = true }
+		}
+		.accessibilityHidden(true)
+	}
+}
+
+/// How far a step has got.
+struct ProgressBar: View {
+	let fraction: Double
+
+	var body: some View {
+		GeometryReader { geometry in
+			Capsule().fill(Palette.line)
+				.overlay(alignment: .leading) {
+					Capsule().fill(Palette.accent).frame(width: geometry.size.width * min(max(fraction, 0), 1))
+				}
+		}
+		.frame(height: 5)
+		.accessibilityElement()
+		.accessibilityValue("\(Int((fraction * 100).rounded())) percent")
 	}
 }
 

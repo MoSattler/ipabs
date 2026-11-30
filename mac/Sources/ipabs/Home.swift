@@ -76,13 +76,15 @@ struct KindRow: View {
 				Spacer(minLength: 8)
 				if unreachable {
 					Button("Retry") { Task { await engine.retry() } }.buttonStyle(.small)
+				} else {
+					if count > 0 { Badge(count: count, kind: kind) }
+					Chevron()
 				}
-				if count > 0 { Badge(count: count, kind: kind) }
-				Chevron()
 			}
 			.padding(.leading, 12)
 			.padding(.trailing, 10)
 			.frame(minHeight: 58)
+			.padding(.vertical, 8)
 			.background(unreachable ? Palette.warningBackground : Color.clear)
 			.contentShape(Rectangle())
 		}
@@ -218,8 +220,8 @@ struct LastSyncCard: View {
 			Spacer(minLength: 0)
 		}
 		.padding(.horizontal, 14)
-		.padding(.vertical, 10)
 		.frame(minHeight: 56)
+		.padding(.vertical, 8)
 		.background(Color.white, in: RoundedRectangle(cornerRadius: 12))
 		.overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line))
 	}
@@ -286,10 +288,13 @@ struct NewIpodView: View {
 					}
 				}
 				if engine.removals == 0 {
-					Label("Songs already on it stay.", systemImage: "checkmark")
-						.font(.system(size: 13))
-						.foregroundStyle(Palette.good)
-						.padding(.horizontal, 2)
+					Label {
+						Text("Songs already on it stay.").foregroundStyle(Palette.goodText)
+					} icon: {
+						Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Palette.good)
+					}
+					.font(.system(size: 13))
+					.padding(.horizontal, 2)
 				} else {
 					Label("\(Kind.music.items(engine.removals).capitalizedFirst) ipabs put on it before \(engine.removals == 1 ? "comes" : "come") off.", systemImage: "exclamationmark.triangle")
 						.font(.system(size: 13))
@@ -322,7 +327,7 @@ struct SyncingView: View {
 	var body: some View {
 		VStack(spacing: 0) {
 			HomeHeader(title: name, subtitle: "Syncing · don't unplug", dot: Palette.syncing, settings: settings)
-			Card {
+			Card(inset: 4) {
 				ForEach(Array(progress.steps.enumerated()), id: \.offset) { index, step in
 					row(step, state: state(index))
 				}
@@ -343,14 +348,14 @@ struct SyncingView: View {
 		HStack(alignment: state == .current && step == .copying ? .top : .center, spacing: 11) {
 			switch state {
 			case .done: DoneMark()
-			case .current: ProgressView().controlSize(.small).frame(width: 22, height: 22)
-			case .waiting: Circle().strokeBorder(Palette.buttonLine, lineWidth: 2).frame(width: 17, height: 17).frame(width: 22, height: 22)
+			case .current: ArcSpinner()
+			case .waiting: Circle().strokeBorder(Palette.ring, lineWidth: 2).frame(width: 17, height: 17).frame(width: 22, height: 22).accessibilityHidden(true)
 			}
 			VStack(alignment: .leading, spacing: 7) {
 				Text(title(step, state)).font(.system(size: 14, weight: state == .current ? .semibold : .regular))
 					.foregroundStyle(state == .waiting ? Palette.muted : Palette.ink)
 				if state == .current, step == .copying, progress.total > 0 {
-					ProgressView(value: Double(progress.done), total: Double(progress.total)).tint(Palette.accent)
+					ProgressBar(fraction: Double(progress.done) / Double(progress.total))
 				}
 			}
 			Spacer(minLength: 0)
