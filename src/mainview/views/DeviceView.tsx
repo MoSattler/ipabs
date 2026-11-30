@@ -152,13 +152,6 @@ function Health({ device }: { device: Device }) {
 						<Icon name="alert" />
 						<span>{device.writeBlocker}</span>
 					</li>
-				) : device.macFormatted ? (
-					<li className="callout info">
-						<Icon name="alert" />
-						<span>
-							<strong>Mac-formatted.</strong> Linux can read this iPod but not change it unless its journaling is turned off.
-						</span>
-					</li>
 				) : null}
 			</ul>
 		</section>
