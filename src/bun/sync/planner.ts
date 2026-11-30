@@ -16,10 +16,9 @@ import type { DeviceRecord } from "../ipod/device-file";
 import type { HelperTrack } from "../ipod/helper";
 import type { LibraryBook } from "../library/audiobooks";
 import type { LibraryTrack } from "../library/music";
-import type { Listening } from "../plugins/source";
 import type { StoredEpisode, StoredShow } from "../podcasts/store";
 import { type Caps, type Decision, decide, estimateBytes } from "./formats";
-import { deviceSpot, reconcile, type Spot } from "./listening";
+import { deviceUpdates, type Spot } from "./listening";
 
 /** What the sources have: everything that can go on the iPod. */
 export type Library = {
@@ -48,8 +47,6 @@ const tagKey = (title: string | null, artist: string | null, album: string | nul
 	`${normalize(title)}|${normalize(artist)}|${normalize(album)}`;
 
 const closeEnough = (a: number, b: number) => a === 0 || b === 0 || Math.abs(a - b) <= 3000;
-
-export const isPlayedOnDevice = (track: HelperTrack) => track.playCount > 0 || track.markUnplayed === 1;
 
 export function locate(deviceTracks: HelperTrack[], record: DeviceRecord, library: Library): Presence {
 	const byDbid = new Map(deviceTracks.map((track) => [track.dbid, track]));
@@ -106,14 +103,15 @@ export type AddItem =
 
 export type RemoveItem = { dbid: string; key: string; track: HelperTrack };
 
-/** A change to a track already on the iPod: an episode marked played or not, or a book's place moved. */
+/** A change to a track already on the iPod: where you are in a book or an episode, or an episode marked played. */
 export type UpdateItem = {
 	dbid: string;
+	kind: "audiobook" | "podcast";
 	title: string;
 	played?: boolean;
 	bookmarkMs?: number;
-	/** For a book: the spot the iPod and its source agree on once this is done. */
-	agreed?: Spot;
+	/** The spot the iPod and the item's source agree on once this is done. */
+	agreed: Spot;
 };
 
 export type Plan = {
@@ -201,24 +199,8 @@ export function planSync(library: Library, wants: Wants, presence: Presence, cap
 		);
 	}
 
-	const updates: UpdateItem[] = [];
-	const removing = new Set(removes.map((remove) => remove.dbid));
-	for (const show of library.shows) {
-		for (const episode of show.episodes) {
-			const track = presence.byKey.get(`episode:${episode.id}`);
-			if (track && isPlayedOnDevice(track) !== episode.played && !removing.has(track.dbid)) {
-				updates.push({ dbid: track.dbid, title: episode.title, played: episode.played });
-			}
-		}
-	}
-	// A book's place that moved at its source since the iPod last agreed with it.
-	// "Finished" isn't something the iPod can be told, so only places go over.
-	for (const book of library.books) {
-		const track = book.listening ? presence.byKey.get(book.key) : undefined;
-		if (!book.listening || !track || removing.has(track.dbid)) continue;
-		const { toDevice } = reconcile(deviceSpot(track), book.listening, presence.agreed.get(track.dbid) ?? null);
-		if (toDevice && !toDevice.finished) updates.push({ dbid: track.dbid, title: book.title, bookmarkMs: toDevice.positionMs, agreed: toDevice });
-	}
+	// Where you are in books and episodes, from sources that moved since the iPod last agreed with them.
+	const updates = deviceUpdates(library, presence, new Set(removes.map((remove) => remove.dbid)));
 
 	return {
 		adds,
@@ -228,22 +210,6 @@ export function planSync(library: Library, wants: Wants, presence: Presence, cap
 		addBytes: adds.reduce((sum, add) => sum + add.bytes, 0),
 		removeBytes: removes.reduce((sum, remove) => sum + remove.track.size, 0),
 	};
-}
-
-/** Where the iPod says episodes were left, when that's news to their source. */
-export function readBack(presence: Presence, library: Library) {
-	const episodes: { show: StoredShow; episode: StoredEpisode; listening: Listening }[] = [];
-	for (const show of library.shows) {
-		for (const episode of show.episodes) {
-			const track = presence.byKey.get(`episode:${episode.id}`);
-			if (!track) continue;
-			const played = episode.played || isPlayedOnDevice(track);
-			if (played !== episode.played || track.bookmarkMs !== episode.positionMs) {
-				episodes.push({ show, episode, listening: { played, positionMs: track.bookmarkMs } });
-			}
-		}
-	}
-	return { episodes };
 }
 
 const minutes = (ms: number) => {
@@ -327,11 +293,13 @@ export function describePlan(plan: Plan, freeBytes: number): SyncPlan {
 		dbid: update.dbid,
 		title: update.title,
 		detail:
-			update.bookmarkMs !== undefined
-				? `Moves to ${clock(update.bookmarkMs)}, where the server has you`
+			update.kind === "audiobook"
+				? `Moves to ${clock(update.bookmarkMs ?? 0)}, where the server has you`
 				: update.played
 					? "Marked played on the iPod"
-					: "Marked unplayed on the iPod",
+					: update.bookmarkMs
+						? `Marked unplayed, and moves to ${clock(update.bookmarkMs)}`
+						: "Marked unplayed on the iPod",
 	}));
 
 	return {

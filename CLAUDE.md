@@ -25,13 +25,14 @@ Stack: Electrobun 2 (Bun main process + system webview), React 19, Vite 7, plain
 - Everything music, audiobooks and podcasts come from is a `Source` (`source.ts`): the built-in music folders (`MusicLibrary`), audiobook folders (`AudiobookLibrary`) and podcast feeds (`PodcastStore`), and each connected plugin. A source lists what it has (`catalog()`) and delivers local files and covers; the core does the rest.
 - Library items name their source in `source`. The syncer asks that source for the files (`files()`), so a server's item is downloaded just before it's converted or copied.
 - A plugin is a `PluginDefinition`: its settings fields, `check()` (tries them on the server, returns who they sign in as) and `create()` (the source, which must list what it had last time without waiting on the server). Plugins are listed in `plugins/index.ts`.
+- What the user picks is the app's, whatever the source: wanted albums and books, each show's keep rule and picked episodes, all in the settings (`podcasts/rules.ts` for shows; a server's show starts with only picked episodes).
 - `PluginHost` (`host.ts`) keeps settings in `plugins.json` and secret fields in the system keychain (`Bun.secrets`, service `com.mosattler.ipabs`), brings connected plugins back at start, and merges every catalog into one library. Disconnecting deletes the plugin's settings and downloads, never what it put on an iPod.
 
 ## Sync rules (`src/bun/sync/planner.ts`)
 
 - What the app put on an iPod is recorded on the iPod itself, in `.ipabs/device.json` (dbid → library key). Only those tracks are ever removed, and only when their library item is still there and was unpicked. A vanished item (unplugged drive, removed folder) leaves its track alone.
 - Tracks another app put on the iPod are matched by tags (music), title (audiobooks) or enclosure URL (podcasts), so they aren't copied twice and are never removed.
-- A book's place is kept in step with a source that tracks it (`sync/listening.ts`). The spot where the iPod and the source last agreed is kept in `.ipabs/device.json` (`listening`, by dbid). The iPod's change goes to the source whenever the iPod is read; the source's change goes to the iPod at the next sync. When both changed, the one further along wins. A source's places from before it last answered aren't trusted.
+- Where you are in a book or an episode is kept in step with its source (`sync/listening.ts`): Audiobookshelf, or the app's own feed store. The spot where the iPod and the source last agreed is kept in `.ipabs/device.json` (`listening`, by dbid). The iPod's change goes to the source whenever the iPod is read; the source's change goes to the iPod at the next sync. When both changed, the one further along wins. A source's places from before it last answered aren't trusted.
 - `sync/formats.ts` decides copy or convert per iPod model (PodCenter's table). Conversion uses ffmpeg's `ipod` muxer, constant-bitrate AAC (`aac_at` on macOS, `aac -aac_pns 0` elsewhere) and 16-bit ALAC.
 - The database is never written for a model libgpod can't identify, or without what its signature needs (`write_blocker` in the helper).
 

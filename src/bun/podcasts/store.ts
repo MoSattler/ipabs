@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { extname, join } from "node:path";
-import type { Episode, KeepRule, Show } from "../../shared/model";
+import type { KeepRule } from "../../shared/model";
 import { download } from "../download";
 import { shortHash } from "../ids";
 import { readJson, writeJson } from "../json-file";
@@ -8,9 +8,10 @@ import { FEEDS, type Listening, type Source, type SourceItem } from "../plugins/
 import { showArtwork } from "../sync/artwork";
 import type { Library } from "../sync/planner";
 import { type FeedEpisode, fetchFeed } from "./feeds";
+import type { ShowRule } from "./rules";
 
+/** An episode, and where you are in it as its source knows. */
 export type StoredEpisode = FeedEpisode & {
-	picked: boolean;
 	played: boolean;
 	positionMs: number;
 };
@@ -23,35 +24,18 @@ export type StoredShow = {
 	title: string;
 	author: string;
 	artworkUrl: string | null;
-	keep: KeepRule;
-	removePlayed: boolean;
 	refreshedAt: number;
 	error: string | null;
 	episodes: StoredEpisode[];
 };
 
-const RULE_COUNT: Record<KeepRule, number> = {
-	latest1: 1,
-	latest3: 3,
-	latest5: 5,
-	allUnplayed: Number.POSITIVE_INFINITY,
-	manual: 0,
+/** A show as saved, which may still carry the choices earlier versions kept with it, and no source. */
+type SavedShow = Omit<StoredShow, "source" | "episodes"> & {
+	source?: string;
+	keep?: KeepRule;
+	removePlayed?: boolean;
+	episodes: (StoredEpisode & { picked?: boolean })[];
 };
-
-/**
- * The episodes a show puts on the iPod: the newest unplayed ones its rule asks
- * for, and any picked by hand. A played episode goes only if it was picked and
- * the show keeps played episodes.
- */
-export function wantedEpisodeIds(show: StoredShow): Set<string> {
-	const wanted = new Set<string>();
-	const unplayed = show.episodes.filter((episode) => !episode.played);
-	for (const episode of unplayed.slice(0, RULE_COUNT[show.keep])) wanted.add(episode.id);
-	for (const episode of show.episodes) {
-		if (episode.picked && !(episode.played && show.removePlayed)) wanted.add(episode.id);
-	}
-	return wanted;
-}
 
 /**
  * The podcast feeds the user follows, their episodes and what's downloaded: a
@@ -60,13 +44,39 @@ export function wantedEpisodeIds(show: StoredShow): Set<string> {
 export class PodcastStore implements Source {
 	readonly id = FEEDS;
 	private shows: StoredShow[];
+	private legacy: { rules: Record<string, ShowRule>; picked: string[] } | null = null;
 
 	constructor(
 		private readonly path: string,
 		private readonly downloadsDir: string,
 	) {
-		// Shows saved before shows named their source.
-		this.shows = readJson<StoredShow[]>(path, []).map((show) => ({ ...show, source: show.source ?? FEEDS }));
+		const saved = readJson<SavedShow[]>(path, []);
+		const rules: Record<string, ShowRule> = {};
+		const picked: string[] = [];
+		this.shows = saved.map(({ keep, removePlayed, ...show }) => {
+			if (keep) rules[show.id] = { keep, removePlayed: removePlayed ?? true };
+			return {
+				...show,
+				// Shows saved before shows named their source.
+				source: show.source ?? FEEDS,
+				episodes: show.episodes.map(({ picked: wasPicked, ...episode }) => {
+					if (wasPicked) picked.push(episode.id);
+					return episode;
+				}),
+			};
+		});
+		if (Object.keys(rules).length || picked.length) this.legacy = { rules, picked };
+	}
+
+	/**
+	 * Hands over the keep rules and picks saved with the shows by earlier
+	 * versions, once, for the app's settings, and saves the shows without them.
+	 */
+	takeLegacyChoices(): { rules: Record<string, ShowRule>; picked: string[] } | null {
+		const legacy = this.legacy;
+		this.legacy = null;
+		if (legacy) this.save();
+		return legacy;
 	}
 
 	all(): StoredShow[] {
@@ -91,13 +101,9 @@ export class PodcastStore implements Source {
 		if (item.kind === "podcast") this.updateEpisode(item.episode.id, listening);
 	}
 
-	episodeFile(episode: FeedEpisode, showId: string): string {
+	private episodeFile(episode: FeedEpisode, showId: string): string {
 		const ext = extname(new URL(episode.url).pathname).toLowerCase() || ".mp3";
 		return join(this.downloadsDir, showId, `${episode.id}${ext}`);
-	}
-
-	isDownloaded(episode: FeedEpisode, showId: string): boolean {
-		return existsSync(this.episodeFile(episode, showId));
 	}
 
 	async downloadEpisode(show: StoredShow, episode: StoredEpisode): Promise<string> {
@@ -107,14 +113,6 @@ export class PodcastStore implements Source {
 			await download(episode.url, file);
 		}
 		return file;
-	}
-
-	find(episodeId: string): { show: StoredShow; episode: StoredEpisode } | null {
-		for (const show of this.shows) {
-			const episode = show.episodes.find((e) => e.id === episodeId);
-			if (episode) return { show, episode };
-		}
-		return null;
 	}
 
 	async follow(feedUrl: string): Promise<StoredShow> {
@@ -128,11 +126,9 @@ export class PodcastStore implements Source {
 			title: feed.title,
 			author: feed.author,
 			artworkUrl: feed.artworkUrl,
-			keep: "latest3",
-			removePlayed: true,
 			refreshedAt: Date.now(),
 			error: null,
-			episodes: feed.episodes.map((episode) => ({ ...episode, picked: false, played: false, positionMs: 0 })),
+			episodes: feed.episodes.map((episode) => ({ ...episode, played: false, positionMs: 0 })),
 		};
 		this.shows.push(show);
 		this.save();
@@ -145,7 +141,7 @@ export class PodcastStore implements Source {
 		this.save();
 	}
 
-	/** Reads every show's feed again, keeping what's known about the episodes it still lists. */
+	/** Reads every show's feed again, keeping where you are in the episodes it still lists. */
 	async refresh() {
 		for (const show of this.shows) {
 			try {
@@ -156,7 +152,7 @@ export class PodcastStore implements Source {
 				show.artworkUrl = feed.artworkUrl;
 				show.episodes = feed.episodes.map((episode) => {
 					const old = known.get(episode.id);
-					return { ...episode, picked: old?.picked ?? false, played: old?.played ?? false, positionMs: old?.positionMs ?? 0 };
+					return { ...episode, played: old?.played ?? false, positionMs: old?.positionMs ?? 0 };
 				});
 				show.refreshedAt = Date.now();
 				show.error = null;
@@ -167,54 +163,17 @@ export class PodcastStore implements Source {
 		this.save();
 	}
 
-	update(id: string, change: Partial<Pick<StoredShow, "keep" | "removePlayed">>) {
-		const show = this.shows.find((s) => s.id === id);
-		if (!show) return;
-		Object.assign(show, change);
-		this.save();
-	}
-
-	updateEpisode(id: string, change: Partial<Pick<StoredEpisode, "picked" | "played" | "positionMs">>) {
-		const found = this.find(id);
-		if (!found) return;
-		Object.assign(found.episode, change);
-		this.save();
+	updateEpisode(id: string, change: Partial<Pick<StoredEpisode, "played" | "positionMs">>) {
+		for (const show of this.shows) {
+			const episode = show.episodes.find((e) => e.id === id);
+			if (!episode) continue;
+			Object.assign(episode, change);
+			this.save();
+			return;
+		}
 	}
 
 	save() {
 		writeJson(this.path, this.shows);
-	}
-
-	/** The shows as the UI shows them, with what's on the iPod. */
-	describe(onDevice: Set<string>): Show[] {
-		return this.shows.map((show) => {
-			const wanted = wantedEpisodeIds(show);
-			const episodes: Episode[] = show.episodes.map((episode) => ({
-				id: episode.id,
-				showId: show.id,
-				title: episode.title,
-				publishedAt: episode.publishedAt,
-				durationMs: episode.durationMs,
-				sizeBytes: episode.sizeBytes,
-				downloaded: this.isDownloaded(episode, show.id),
-				picked: episode.picked,
-				wanted: wanted.has(episode.id),
-				onDevice: onDevice.has(`episode:${episode.id}`),
-				played: episode.played,
-				positionMs: episode.positionMs,
-			}));
-			return {
-				id: show.id,
-				title: show.title,
-				author: show.author,
-				feedUrl: show.feedUrl,
-				artworkUrl: show.artworkUrl,
-				keep: show.keep,
-				removePlayed: show.removePlayed,
-				episodes,
-				refreshedAt: show.refreshedAt,
-				error: show.error,
-			};
-		});
 	}
 }

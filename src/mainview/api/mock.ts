@@ -17,7 +17,6 @@ const episodes = (showId: string, titles: string[]): Episode[] =>
 		publishedAt: Date.UTC(2026, 10, 27 - index * 7),
 		durationMs: (38 + index * 4) * MIN,
 		sizeBytes: 45_000_000,
-		downloaded: index < 3,
 		picked: false,
 		wanted: index < 3,
 		onDevice: index === 2,
@@ -36,6 +35,7 @@ const shows: Show[] = [
 		removePlayed: true,
 		refreshedAt: Date.now(),
 		error: null,
+		source: null,
 		episodes: episodes("radiolab", ["Bliss", "Terminal Delirium", "There and Back Again", "More Perfect: Cruel and Unusual", "The Buried Bodies Case", "Octomom"]),
 	},
 	{
@@ -48,6 +48,7 @@ const shows: Show[] = [
 		removePlayed: true,
 		refreshedAt: Date.now(),
 		error: null,
+		source: "Audiobookshelf",
 		episodes: episodes("iot", ["The Printing Press", "Photosynthesis"]),
 	},
 ];
@@ -114,8 +115,8 @@ const state: AppState = {
 		{
 			id: "audiobookshelf",
 			name: "Audiobookshelf",
-			description: "Audiobooks from your Audiobookshelf server. Your place in each book is kept in step both ways.",
-			kinds: ["audiobook"],
+			description: "Audiobooks and podcasts from your Audiobookshelf server. Where you are in each is kept in step both ways.",
+			kinds: ["audiobook", "podcast"],
 			fields: [
 				{ key: "url", label: "Server address", kind: "url", placeholder: "https://abs.example.com" },
 				{
@@ -129,7 +130,7 @@ const state: AppState = {
 			state: "connected",
 			account: "me on audiobooks.example.net",
 			error: null,
-			items: { music: 0, audiobook: 212, podcast: 0 },
+			items: { music: 0, audiobook: 212, podcast: 1 },
 		},
 	],
 	plan: noDevice ? null : plan,

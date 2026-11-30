@@ -20,13 +20,36 @@ export type AbsAudioFile = {
 
 export type AbsChapter = { id: number; start: number; end: number; title: string };
 
-export type AbsBook = {
-	metadata: { title: string | null; authorName?: string | null; authors?: { name: string }[] };
+/** A podcast episode the server has downloaded: only those are listed. */
+export type AbsEpisode = {
+	id: string;
+	title?: string | null;
+	/** HTML. */
+	description?: string | null;
+	publishedAt?: number | null;
+	pubDate?: string | null;
+	enclosure?: { url?: string; type?: string } | null;
+	audioFile?: AbsAudioFile | null;
+	duration?: number;
+};
+
+/** A book's or a podcast's media. A short listing leaves out the audio files, chapters and episodes. */
+export type AbsMedia = {
+	metadata: {
+		title: string | null;
+		/** Books. */
+		authorName?: string | null;
+		authors?: { name: string }[];
+		/** Podcasts. */
+		author?: string | null;
+		feedUrl?: string | null;
+		imageUrl?: string | null;
+	};
 	duration?: number;
 	size?: number;
-	/** In full items only; a short listing leaves them out. */
 	audioFiles?: AbsAudioFile[];
 	chapters?: AbsChapter[];
+	episodes?: AbsEpisode[];
 };
 
 export type AbsItem = {
@@ -35,7 +58,7 @@ export type AbsItem = {
 	updatedAt: number;
 	isMissing?: boolean;
 	isInvalid?: boolean;
-	media: AbsBook;
+	media: AbsMedia;
 };
 
 export type AbsLibrary = { id: string; name: string; mediaType: "book" | "podcast" };
@@ -117,7 +140,7 @@ export class AbsClient {
 		}
 	}
 
-	/** One item in full, with its audio files and chapters. */
+	/** One item in full: a book's audio files and chapters, or a podcast's episodes. */
 	item(id: string): Promise<AbsItem> {
 		return this.request<AbsItem>(`/api/items/${encodeURIComponent(id)}?expanded=1`);
 	}
