@@ -196,7 +196,7 @@ export function DeviceView() {
 		);
 	}
 
-	const changes = plan ? plan.adds.length + plan.removes.length + plan.updates.length : 0;
+	const changes = plan ? plan.adds.length + plan.removes.length + plan.updates.length + plan.playlists.length : 0;
 	return (
 		<div className="page">
 			<header className="page-head">

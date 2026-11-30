@@ -11,6 +11,7 @@ export type Requests = {
 	removeFolder: Req<{ kind: "music" | "audiobook"; path: string }>;
 	rescan: Req<{}>;
 	setAlbumsWanted: Req<{ ids: string[]; wanted: boolean }>;
+	setPlaylistWanted: Req<{ id: string; wanted: boolean }>;
 	setBookWanted: Req<{ id: string; wanted: boolean }>;
 	searchPodcasts: Req<{ term: string }, SearchResult[]>;
 	/** Follows a show by its feed address. Resolves once its episodes are read. */

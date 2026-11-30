@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Album, Book, Device, KeepRule, SearchResult, SyncPlan } from "../shared/model";
+import type { Album, Book, Device, KeepRule, Playlist, SearchResult, SyncPlan } from "../shared/model";
 import { naturalCompare } from "./ids";
-import { type DeviceRecord, readDeviceRecord } from "./ipod/device-file";
+import { type DeviceRecord, readDeviceRecord, writeDeviceRecord } from "./ipod/device-file";
 import { eject, filesystemType, findIpods } from "./ipod/devices";
 import { type HelperInfo, type HelperList, IpodHelper } from "./ipod/helper";
 import { AudiobookLibrary } from "./library/audiobooks";
@@ -18,6 +18,7 @@ import { getState, patchState, toast } from "./state";
 import { Converter } from "./sync/convert";
 import { capsFor } from "./sync/formats";
 import { describePlan, type Library, locate, type Presence, planSync, readBack, type Wants } from "./sync/planner";
+import { type NewPlays, newPlays } from "./sync/plays";
 import { runSync } from "./sync/syncer";
 
 export type AppPaths = {
@@ -59,6 +60,9 @@ export class App {
 	private presence: Presence = EMPTY_PRESENCE;
 	private busy = false;
 	private mountsSeen = "";
+	/** Tracks whose plays are being sent to their source now, by dbid. */
+	private readonly sendingPlays = new Set<string>();
+	private playsFailed = false;
 
 	constructor(
 		private readonly paths: AppPaths,
@@ -103,7 +107,12 @@ export class App {
 
 	private wants(): Wants {
 		const settings = this.settings.get();
-		return { albums: new Set(settings.wantedAlbums), books: new Set(settings.wantedBooks), episodes: wantedEpisodeIds };
+		return {
+			albums: new Set(settings.wantedAlbums),
+			books: new Set(settings.wantedBooks),
+			episodes: wantedEpisodeIds,
+			playlists: new Set(settings.wantedPlaylists),
+		};
 	}
 
 	async rescan() {
@@ -129,6 +138,14 @@ export class App {
 		const key = kind === "music" ? "musicFolders" : "audiobookFolders";
 		this.settings.update({ [key]: this.settings.get()[key].filter((folder) => folder !== path) });
 		await this.rescan();
+	}
+
+	setPlaylistWanted(id: string, wanted: boolean) {
+		const set = new Set(this.settings.get().wantedPlaylists);
+		if (wanted) set.add(id);
+		else set.delete(id);
+		this.settings.update({ wantedPlaylists: [...set] });
+		this.publish();
 	}
 
 	setAlbumsWanted(ids: string[], wanted: boolean) {
@@ -279,9 +296,42 @@ export class App {
 	private relocate() {
 		if (!this.device) return;
 		const library = this.library();
-		this.presence = locate(this.device.list.tracks, this.device.record, library);
+		this.presence = locate(this.device.list.tracks, this.device.record, library, this.device.list.playlists);
 		for (const { show, episode, listening } of readBack(this.presence, library).episodes) {
 			void this.saveListening(show, episode, listening);
+		}
+		const { plays, counted } = newPlays(library, this.presence, this.device.record.plays ?? {}, (id) => !!this.plugins.sourceOf(id)?.savePlays);
+		if (counted.length) this.rememberPlays(counted);
+		for (const play of plays) void this.sendPlays(play);
+	}
+
+	/** Remembers on the iPod how many plays of tracks their sources have heard about. */
+	private rememberPlays(counts: { dbid: string; count: number }[]) {
+		const device = this.device;
+		if (!device || this.busy) return;
+		const plays = (device.record.plays ??= {});
+		for (const { dbid, count } of counts) plays[dbid] = count;
+		try {
+			writeDeviceRecord(device.mountpoint, device.record);
+		} catch {
+			// A read-only iPod (Mac-formatted, on Linux): the plays are sent from a computer that can write to it.
+		}
+	}
+
+	/** Sends a track's new plays to its source, as scrobbles. */
+	private async sendPlays({ track, dbid, count, lastPlayedAt, total }: NewPlays) {
+		const source = this.plugins.sourceOf(track.source);
+		if (!source?.savePlays || this.sendingPlays.has(dbid)) return;
+		this.sendingPlays.add(dbid);
+		try {
+			await source.savePlays(track, { count, lastPlayedAt });
+			this.rememberPlays([{ dbid, count: total }]);
+		} catch (error) {
+			// Tried again the next time the iPod is read; said once.
+			if (!this.playsFailed) toast("Couldn't send plays to the server", (error as Error).message);
+			this.playsFailed = true;
+		} finally {
+			this.sendingPlays.delete(dbid);
 		}
 	}
 
@@ -434,6 +484,7 @@ export class App {
 				formats: [],
 				wanted: wanted.has(track.albumId),
 				onDevice: 0,
+				source: this.plugins.nameOf(track.source),
 			};
 			album.tracks++;
 			album.durationMs += track.durationMs;
@@ -443,6 +494,18 @@ export class App {
 			albums.set(track.albumId, album);
 		}
 		return [...albums.values()].sort((a, b) => naturalCompare(a.artist, b.artist) || naturalCompare(a.title, b.title));
+	}
+
+	private describePlaylists(): Playlist[] {
+		const wanted = new Set(this.settings.get().wantedPlaylists);
+		return (this.library().playlists ?? []).map((playlist) => ({
+			id: playlist.id,
+			name: playlist.name,
+			source: this.plugins.nameOf(playlist.source),
+			tracks: playlist.trackKeys.length,
+			wanted: wanted.has(playlist.id),
+			onDevice: playlist.trackKeys.filter((key) => this.presence.byKey.has(key)).length,
+		}));
 	}
 
 	private describeBooks(): Book[] {
@@ -476,6 +539,7 @@ export class App {
 			lastSync: settings.lastSync,
 			device: this.describeDevice(),
 			albums: this.describeAlbums(),
+			playlists: this.describePlaylists(),
 			books: this.describeBooks(),
 			shows: this.podcasts.describe(new Set(this.presence.byKey.keys())),
 			plugins: this.plugins.describe(),

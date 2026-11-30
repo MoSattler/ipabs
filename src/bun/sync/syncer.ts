@@ -167,6 +167,13 @@ export async function runSync(plan: Plan, ctx: SyncContext): Promise<SyncOutcome
 		throw new Error("What's picked doesn't fit on the iPod. Unpick something and sync again.");
 	}
 
+	// Playlist tracks copied in this sync are named by their place in `add`; one that failed is left out.
+	const added = new Map(specs.map((spec, index) => [spec.key, index]));
+	const playlists = plan.playlists.map((playlist) => ({
+		name: playlist.name,
+		tracks: playlist.members.flatMap((member) => member.dbid ?? added.get(member.key) ?? []),
+	}));
+
 	ctx.onProgress({ phase: "writing", done: 0, total: specs.length + plan.removes.length + plan.updates.length, current: null, message: null });
 	const result = await ctx.helper.apply(
 		ctx.mountpoint,
@@ -174,6 +181,8 @@ export async function runSync(plan: Plan, ctx: SyncContext): Promise<SyncOutcome
 			add: specs.map(({ key: _key, ...spec }) => spec),
 			remove: plan.removes.map((remove) => remove.dbid),
 			update: plan.updates.map((update) => ({ dbid: update.dbid, played: update.played })),
+			playlists,
+			removePlaylists: plan.removePlaylists,
 		},
 		ctx.planPath,
 		(progress) => ctx.onProgress({ phase: "writing", ...progress, current: progress.title, message: null }),
@@ -185,6 +194,12 @@ export async function runSync(plan: Plan, ctx: SyncContext): Promise<SyncOutcome
 		ctx.record.items[added.dbid] = { key: spec.key, title: spec.title, addedAt: now };
 	}
 	for (const dbid of result.removed) delete ctx.record.items[dbid];
+	const managedPlaylists = (ctx.record.playlists ??= {});
+	for (const name of result.removedPlaylists ?? []) delete managedPlaylists[name];
+	for (const name of result.playlists ?? []) {
+		const playlist = plan.playlists.find((p) => p.name === name);
+		if (playlist) managedPlaylists[name] = playlist.key;
+	}
 	writeDeviceRecord(ctx.mountpoint, ctx.record);
 
 	for (const failure of result.failed) {
@@ -203,6 +218,13 @@ export async function runSync(plan: Plan, ctx: SyncContext): Promise<SyncOutcome
 	summary.push(addedParts.length ? `Added ${addedParts.join(", ")}.` : "Nothing new to add.");
 	if (result.removed.length) summary.push(`Removed ${plural(result.removed.length, "track", "tracks")}.`);
 	if (result.updated.length) summary.push(`Updated ${plural(result.updated.length, "episode", "episodes")}.`);
+	const set = new Set(result.playlists ?? []);
+	const made = plan.playlists.filter((playlist) => playlist.isNew && set.has(playlist.name)).length;
+	const changed = set.size - made;
+	const removedPlaylists = result.removedPlaylists?.length ?? 0;
+	if (made) summary.push(`Made ${plural(made, "playlist", "playlists")}.`);
+	if (changed) summary.push(`Updated ${plural(changed, "playlist", "playlists")}.`);
+	if (removedPlaylists) summary.push(`Removed ${plural(removedPlaylists, "playlist", "playlists")}.`);
 	if (result.full) summary.push("The iPod filled up, so the rest wasn't copied.");
 	if (failures.length) summary.push(`${plural(failures.length, "item", "items")} failed: ${failures.slice(0, 3).join("; ")}${failures.length > 3 ? "…" : ""}`);
 	return { summary, failed: failures.length };

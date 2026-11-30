@@ -79,13 +79,14 @@ export class PluginHost {
 
 	/** What every source has, as one library. */
 	library(): Library {
-		let library: Library = { tracks: [], books: [], shows: [] };
+		let library: Library = { tracks: [], books: [], shows: [], playlists: [] };
 		for (const source of this.sources()) {
 			const catalog = source.catalog();
 			library = {
 				tracks: library.tracks.concat(catalog.tracks),
 				books: library.books.concat(catalog.books),
 				shows: library.shows.concat(catalog.shows),
+				playlists: (library.playlists ?? []).concat(catalog.playlists ?? []),
 			};
 		}
 		return library;

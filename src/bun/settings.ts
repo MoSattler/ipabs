@@ -7,6 +7,8 @@ export type Settings = {
 	wantedAlbums: string[];
 	/** Book ids picked to go on the iPod. */
 	wantedBooks: string[];
+	/** Playlist ids picked: their tracks go on the iPod, and the playlist is kept there. */
+	wantedPlaylists: string[];
 	lastSync: number | null;
 };
 
@@ -15,6 +17,7 @@ const DEFAULTS: Settings = {
 	audiobookFolders: [],
 	wantedAlbums: [],
 	wantedBooks: [],
+	wantedPlaylists: [],
 	lastSync: null,
 };
 

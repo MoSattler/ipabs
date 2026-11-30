@@ -12,6 +12,7 @@ let state: AppState = {
 	audiobookFolders: [],
 	scanning: false,
 	albums: [],
+	playlists: [],
 	books: [],
 	shows: [],
 	plugins: [],

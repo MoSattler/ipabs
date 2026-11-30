@@ -10,27 +10,34 @@
  * - Tracks another app put on the iPod are matched by their tags, so they
  *   aren't copied a second time.
  */
-import type { Kind, PlanAdd, PlanRemove, PlanUpdate, SyncPlan } from "../../shared/model";
+import type { Kind, PlanAdd, PlanPlaylist, PlanRemove, PlanUpdate, SyncPlan } from "../../shared/model";
 import { normalize } from "../ids";
 import type { DeviceRecord } from "../ipod/device-file";
-import type { HelperTrack } from "../ipod/helper";
+import type { HelperPlaylist, HelperTrack } from "../ipod/helper";
 import type { LibraryBook } from "../library/audiobooks";
 import type { LibraryTrack } from "../library/music";
 import type { Listening } from "../plugins/source";
 import type { StoredEpisode, StoredShow } from "../podcasts/store";
 import { type Caps, type Decision, decide, estimateBytes } from "./formats";
 
+/** A playlist from a source, such as Navidrome. Its tracks are named by their library keys. */
+export type LibraryPlaylist = { id: string; key: string; source: string; name: string; trackKeys: string[] };
+
 /** What the sources have: everything that can go on the iPod. */
 export type Library = {
 	tracks: LibraryTrack[];
 	books: LibraryBook[];
 	shows: StoredShow[];
+	/** From sources that have playlists. */
+	playlists?: LibraryPlaylist[];
 };
 
 export type Wants = {
 	albums: Set<string>;
 	books: Set<string>;
 	episodes: (show: StoredShow) => Set<string>;
+	/** Playlist ids picked: their tracks go on the iPod, and the playlist is kept there. */
+	playlists?: Set<string>;
 };
 
 /** Where library items are on the iPod. */
@@ -39,6 +46,10 @@ export type Presence = {
 	byKey: Map<string, HelperTrack>;
 	/** dbid → library key, for the tracks this app added. */
 	managed: Map<string, string>;
+	/** The iPod's plain playlists by name, with their tracks' dbids in order. */
+	playlists?: Map<string, string[]>;
+	/** Playlist name → library playlist key, for the playlists this app made. */
+	managedPlaylists?: Map<string, string>;
 };
 
 const tagKey = (title: string | null, artist: string | null, album: string | null) =>
@@ -48,7 +59,7 @@ const closeEnough = (a: number, b: number) => a === 0 || b === 0 || Math.abs(a -
 
 export const isPlayedOnDevice = (track: HelperTrack) => track.playCount > 0 || track.markUnplayed === 1;
 
-export function locate(deviceTracks: HelperTrack[], record: DeviceRecord, library: Library): Presence {
+export function locate(deviceTracks: HelperTrack[], record: DeviceRecord, library: Library, devicePlaylists: HelperPlaylist[] = []): Presence {
 	const byDbid = new Map(deviceTracks.map((track) => [track.dbid, track]));
 	const byKey = new Map<string, HelperTrack>();
 	const managed = new Map<string, string>();
@@ -84,7 +95,11 @@ export function locate(deviceTracks: HelperTrack[], record: DeviceRecord, librar
 			if (key && !byKey.has(key)) byKey.set(key, track);
 		}
 	}
-	return { byKey, managed };
+	const playlists = new Map<string, string[]>();
+	for (const playlist of devicePlaylists) {
+		if (!playlist.master && !playlist.podcasts && !playlist.smart && playlist.name) playlists.set(playlist.name, playlist.tracks);
+	}
+	return { byKey, managed, playlists, managedPlaylists: new Map(Object.entries(record.playlists ?? {})) };
 }
 
 export type AddItem =
@@ -95,10 +110,16 @@ export type AddItem =
 export type RemoveItem = { dbid: string; key: string; track: HelperTrack };
 export type UpdateItem = { dbid: string; title: string; played: boolean };
 
+/** A playlist to set on the iPod: its tracks already there (by dbid) or copied in this sync (by key). */
+export type PlaylistItem = { name: string; key: string; members: { key: string; dbid: string | null }[]; isNew: boolean };
+
 export type Plan = {
 	adds: AddItem[];
 	removes: RemoveItem[];
 	updates: UpdateItem[];
+	playlists: PlaylistItem[];
+	/** Names of playlists this app made that aren't picked any more. */
+	removePlaylists: string[];
 	skipped: string[];
 	addBytes: number;
 	removeBytes: number;
@@ -108,8 +129,12 @@ export function planSync(library: Library, wants: Wants, presence: Presence, cap
 	const adds: AddItem[] = [];
 	const skipped: string[] = [];
 
+	const wantedPlaylists = (library.playlists ?? []).filter((playlist) => wants.playlists?.has(playlist.id));
+	const inPlaylists = new Set(wantedPlaylists.flatMap((playlist) => playlist.trackKeys));
+	const wantsTrack = (track: LibraryTrack) => wants.albums.has(track.albumId) || inPlaylists.has(track.key);
+
 	for (const track of library.tracks) {
-		if (!wants.albums.has(track.albumId) || presence.byKey.has(track.key)) continue;
+		if (!wantsTrack(track) || presence.byKey.has(track.key)) continue;
 		const decision = decide(track, caps);
 		if (decision.action === "skip") skipped.push(`${track.title}: ${decision.reason}`);
 		else
@@ -163,7 +188,7 @@ export function planSync(library: Library, wants: Wants, presence: Presence, cap
 		let unwanted: boolean | null = null;
 		if (key.startsWith("track:")) {
 			const item = tracksByKey.get(key);
-			unwanted = item ? !wants.albums.has(item.albumId) : null;
+			unwanted = item ? !wantsTrack(item) : null;
 		} else if (key.startsWith("book:")) {
 			const item = booksByKey.get(key);
 			unwanted = item ? !wants.books.has(item.id) : null;
@@ -189,10 +214,39 @@ export function planSync(library: Library, wants: Wants, presence: Presence, cap
 		}
 	}
 
+	// Picked playlists, set to the tracks of theirs the iPod will have. Only playlists this app made are
+	// changed or removed; one of the user's own with the same name is left alone.
+	const playlists: PlaylistItem[] = [];
+	const adding = new Set(adds.map((add) => add.key));
+	const removing = new Set(removes.map((remove) => remove.dbid));
+	const managedPlaylists = presence.managedPlaylists ?? new Map<string, string>();
+	for (const playlist of wantedPlaylists) {
+		const onDevice = presence.playlists?.get(playlist.name);
+		if (onDevice && managedPlaylists.get(playlist.name) !== playlist.key) {
+			skipped.push(`The playlist "${playlist.name}" is already on the iPod and wasn't made by this app, so it's left alone.`);
+			continue;
+		}
+		const members = playlist.trackKeys.flatMap((key): PlaylistItem["members"] => {
+			const track = presence.byKey.get(key);
+			if (track && !removing.has(track.dbid)) return [{ key, dbid: track.dbid }];
+			return adding.has(key) ? [{ key, dbid: null }] : [];
+		});
+		const unchanged = onDevice && onDevice.length === members.length && members.every((member, index) => member.dbid === onDevice[index]);
+		if (!unchanged) playlists.push({ name: playlist.name, key: playlist.key, members, isNew: !onDevice });
+	}
+	const removePlaylists: string[] = [];
+	for (const [name, key] of managedPlaylists) {
+		const playlist = (library.playlists ?? []).find((p) => p.key === key);
+		// A playlist whose source isn't here right now stays, like its tracks.
+		if (playlist && (!wants.playlists?.has(playlist.id) || playlist.name !== name)) removePlaylists.push(name);
+	}
+
 	return {
 		adds,
 		removes,
 		updates,
+		playlists,
+		removePlaylists,
 		skipped,
 		addBytes: adds.reduce((sum, add) => sum + add.bytes, 0),
 		removeBytes: removes.reduce((sum, remove) => sum + remove.track.size, 0),
@@ -289,10 +343,19 @@ export function describePlan(plan: Plan, freeBytes: number): SyncPlan {
 		detail: update.played ? "Marked played on the iPod" : "Marked unplayed on the iPod",
 	}));
 
+	const playlists: PlanPlaylist[] = [
+		...plan.playlists.map((playlist) => ({
+			name: playlist.name,
+			detail: `${playlist.isNew ? "New playlist" : "Updated"} · ${playlist.members.length} ${playlist.members.length === 1 ? "track" : "tracks"}`,
+		})),
+		...plan.removePlaylists.map((name) => ({ name, detail: "Removed from the iPod" })),
+	];
+
 	return {
 		adds,
 		removes,
 		updates,
+		playlists,
 		skipped: plan.skipped,
 		addBytes: plan.addBytes,
 		removeBytes: plan.removeBytes,

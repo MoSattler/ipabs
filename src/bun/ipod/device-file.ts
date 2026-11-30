@@ -10,6 +10,10 @@ import { readJson, writeJson } from "../json-file";
 export type DeviceRecord = {
 	version: 1;
 	items: Record<string, { key: string; title: string; addedAt: number }>;
+	/** Playlists this app made, by name, with the key of the library playlist they hold. Only these are changed or removed. */
+	playlists?: Record<string, string>;
+	/** By dbid: the play count already sent to a track's source as scrobbles. */
+	plays?: Record<string, number>;
 };
 
 const recordPath = (mountpoint: string) => join(mountpoint, ".ipabs", "device.json");

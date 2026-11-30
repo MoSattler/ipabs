@@ -351,14 +351,22 @@ static Itdb_Playlist *ensure_podcasts_playlist(Itdb_iTunesDB *db)
 	return podcasts;
 }
 
-static Itdb_Playlist *ensure_playlist(Itdb_iTunesDB *db, const char *name)
+/* A plain playlist by name: not the master playlist, the Podcasts one or a smart one. */
+static Itdb_Playlist *find_playlist(Itdb_iTunesDB *db, const char *name)
 {
 	for (GList *l = db->playlists; l; l = l->next) {
 		Itdb_Playlist *playlist = l->data;
 		if (itdb_playlist_is_mpl(playlist) || itdb_playlist_is_podcasts(playlist) || playlist->is_spl) continue;
 		if (playlist->name && strcmp(playlist->name, name) == 0) return playlist;
 	}
-	Itdb_Playlist *playlist = itdb_playlist_new(name, FALSE);
+	return NULL;
+}
+
+static Itdb_Playlist *ensure_playlist(Itdb_iTunesDB *db, const char *name)
+{
+	Itdb_Playlist *playlist = find_playlist(db, name);
+	if (playlist) return playlist;
+	playlist = itdb_playlist_new(name, FALSE);
 	itdb_playlist_add(db, playlist, -1);
 	return playlist;
 }
@@ -507,6 +515,9 @@ static int cmd_apply(const gchar *mountpoint, const gchar *plan_path)
 	cJSON *added = cJSON_AddArrayToObject(result, "added");
 	cJSON *updated = cJSON_AddArrayToObject(result, "updated");
 	cJSON *failed = cJSON_AddArrayToObject(result, "failed");
+	/* The tracks copied just now, by their index in "add": NULL where copying failed. */
+	int addition_count = cJSON_GetArraySize(additions);
+	Itdb_Track **added_tracks = g_new0(Itdb_Track *, addition_count > 0 ? addition_count : 1);
 
 	/* Removals first, so their space is free for what comes in. */
 	const cJSON *item;
@@ -579,6 +590,7 @@ static int cmd_apply(const gchar *mountpoint, const gchar *plan_path)
 				add_string(a, "path", path);
 				g_free(path);
 				cJSON_AddItemToArray(added, a);
+				added_tracks[index] = track;
 			} else {
 				/* A full iPod stops the run: everything after this would fail the same way. */
 				gboolean full = copy_error && copy_error->domain == G_FILE_ERROR && copy_error->code == G_FILE_ERROR_NOSPC;
@@ -596,6 +608,38 @@ static int cmd_apply(const gchar *mountpoint, const gchar *plan_path)
 		done++;
 		index++;
 	}
+
+	/*
+	 * Playlists the app keeps: each is set to exactly these tracks, in this
+	 * order. A track is named by its dbid when it was on the iPod already, or
+	 * by its index in "add" when it was copied just now.
+	 */
+	const cJSON *playlists = cJSON_GetObjectItemCaseSensitive(plan, "playlists");
+	cJSON *playlists_set = cJSON_AddArrayToObject(result, "playlists");
+	cJSON_ArrayForEach(item, playlists) {
+		const char *name = get_string(item, "name");
+		if (!name || !name[0]) continue;
+		Itdb_Playlist *playlist = ensure_playlist(db, name);
+		while (playlist->members) itdb_playlist_remove_track(playlist, playlist->members->data);
+		const cJSON *member;
+		cJSON_ArrayForEach(member, cJSON_GetObjectItemCaseSensitive(item, "tracks")) {
+			Itdb_Track *track = NULL;
+			if (cJSON_IsString(member)) track = track_by_dbid(db, member->valuestring);
+			else if (cJSON_IsNumber(member) && member->valueint >= 0 && member->valueint < addition_count) track = added_tracks[member->valueint];
+			if (track && !itdb_playlist_contains_track(playlist, track)) itdb_playlist_add_track(playlist, track, -1);
+		}
+		cJSON_AddItemToArray(playlists_set, cJSON_CreateString(name));
+	}
+
+	/* Playlists the app made that it doesn't keep any more. */
+	cJSON *playlists_removed = cJSON_AddArrayToObject(result, "removedPlaylists");
+	cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(plan, "removePlaylists")) {
+		Itdb_Playlist *playlist = cJSON_IsString(item) ? find_playlist(db, item->valuestring) : NULL;
+		if (!playlist) continue;
+		itdb_playlist_remove(playlist);
+		cJSON_AddItemToArray(playlists_removed, cJSON_Duplicate(item, 1));
+	}
+	g_free(added_tracks);
 
 	progress(done, total, NULL);
 	if (!itdb_write(db, &error)) {

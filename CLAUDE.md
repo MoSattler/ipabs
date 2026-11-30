@@ -31,6 +31,8 @@ Stack: Electrobun 2 (Bun main process + system webview), React 19, Vite 7, plain
 
 - What the app put on an iPod is recorded on the iPod itself, in `.ipabs/device.json` (dbid → library key). Only those tracks are ever removed, and only when their library item is still there and was unpicked. A vanished item (unplugged drive, removed folder) leaves its track alone.
 - Tracks another app put on the iPod are matched by tags (music), title (audiobooks) or enclosure URL (podcasts), so they aren't copied twice and are never removed.
+- A picked playlist (from a source such as Navidrome) brings its tracks, and is kept on the iPod as a playlist in the server's order (the helper's `playlists` and `removePlaylists`). Only playlists the app made are changed or removed (`playlists` in `.ipabs/device.json`); a playlist of the user's own with the same name is left alone.
+- Plays go back to sources that take them (Navidrome, as scrobbles; `sync/plays.ts`). The iPod remembers how many plays of each track were sent (`plays` in `.ipabs/device.json`); plays from before the app first saw a track aren't sent.
 - `sync/formats.ts` decides copy or convert per iPod model (PodCenter's table). Conversion uses ffmpeg's `ipod` muxer, constant-bitrate AAC (`aac_at` on macOS, `aac -aac_pns 0` elsewhere) and 16-bit ALAC.
 - The database is never written for a model libgpod can't identify, or without what its signature needs (`write_blocker` in the helper).
 

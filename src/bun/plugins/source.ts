@@ -38,6 +38,11 @@ export interface Source {
 	artwork(item: SourceItem, artDir: string): Promise<string | null>;
 	/** Takes in where an episode was left. Sources without episodes leave it out. */
 	saveListening?(item: SourceItem, listening: Listening): void | Promise<void>;
+	/**
+	 * Takes in new plays of a track on the iPod, such as for scrobbles. `count`
+	 * plays since the last report; `lastPlayedAt` is when the latest ended.
+	 */
+	savePlays?(track: LibraryTrack, plays: { count: number; lastPlayedAt: number }): Promise<void>;
 }
 
 /** A plugin's settings by field key. Secret fields come from the keychain. */

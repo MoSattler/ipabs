@@ -100,13 +100,29 @@ export type AddSpec = {
 
 export type UpdateSpec = { dbid: string; bookmarkMs?: number; played?: boolean };
 
-export type ApplyPlan = { add: AddSpec[]; remove: string[]; update: UpdateSpec[] };
+/**
+ * A playlist the app keeps, set to exactly these tracks in this order: a dbid
+ * for a track already on the iPod, or an index into `add` for one copied now.
+ */
+export type PlaylistSpec = { name: string; tracks: (string | number)[] };
+
+export type ApplyPlan = {
+	add: AddSpec[];
+	remove: string[];
+	update: UpdateSpec[];
+	playlists?: PlaylistSpec[];
+	/** Names of playlists the app made that it doesn't keep any more. */
+	removePlaylists?: string[];
+};
 
 export type ApplyResult = {
 	added: { index: number; dbid: string; path: string | null }[];
 	removed: string[];
 	updated: string[];
 	failed: { index?: number; dbid?: string; error: string }[];
+	/** The playlists that were set, and those removed, by name. */
+	playlists?: string[];
+	removedPlaylists?: string[];
 	full?: boolean;
 	error?: string;
 };
