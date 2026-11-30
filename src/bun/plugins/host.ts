@@ -72,6 +72,11 @@ export class PluginHost {
 		return this.sources().find((source) => source.id === id);
 	}
 
+	/** A plugin's name, to show next to what it brings. Null for the built-in sources. */
+	nameOf(sourceId: string): string | null {
+		return this.definitions.find((definition) => definition.id === sourceId)?.name ?? null;
+	}
+
 	/** What every source has, as one library. */
 	library(): Library {
 		let library: Library = { tracks: [], books: [], shows: [] };
