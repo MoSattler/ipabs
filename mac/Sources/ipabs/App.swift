@@ -54,4 +54,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 		}
 		Task { await engine.start() }
 	}
+
+	/// Quitting stops a sync under way first, so what it copied is saved on the iPod.
+	func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+		guard let engine, case .syncing = engine.activity else { return .terminateNow }
+		Task {
+			await engine.stopSync()
+			sender.reply(toApplicationShouldTerminate: true)
+		}
+		return .terminateLater
+	}
 }

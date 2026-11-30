@@ -139,4 +139,7 @@ public struct LastSync: Codable, Equatable, Sendable {
 	public var plays: Int
 	/// Items that couldn't be synced, with why.
 	public var failures: [String]
+	/// The user stopped it before everything was copied. Kept only then, so settings saved
+	/// before there was a way to stop read as finished.
+	public var stopped: Bool?
 }
