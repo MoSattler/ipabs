@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.0](https://github.com/MoSattler/ipabs/compare/v0.3.0...v0.4.0) (2026-11-30)
+
+
+### Features
+
+* show track, book and episode counts as badges in the sidebar ([964836b](https://github.com/MoSattler/ipabs/commit/964836bd929c5d61826feb53e64098e1049864da))
+* show track, book and episode counts as badges in the sidebar ([d11740b](https://github.com/MoSattler/ipabs/commit/d11740b39cc483f79d3e97e724c13ed15237e726))
+
+
+### Bug Fixes
+
+* leave room on the iPod to save its database ([a20276c](https://github.com/MoSattler/ipabs/commit/a20276caba423143658732ac9e47a0f60ec6cd50))
+
 ## [0.3.0](https://github.com/MoSattler/ipabs/compare/v0.2.0...v0.3.0) (2026-11-30)
 
 
