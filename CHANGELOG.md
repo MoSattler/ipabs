@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/MoSattler/ipabs/compare/v0.7.0...v0.8.0) (2026-11-30)
+
+
+### Features
+
+* stop a sync ([26c02a0](https://github.com/MoSattler/ipabs/commit/26c02a0fe8f60c63092c297a5e0961c7d844fbad))
+
 ## [0.7.0](https://github.com/MoSattler/ipabs/compare/v0.6.1...v0.7.0) (2026-11-30)
 
 
