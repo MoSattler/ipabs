@@ -1,4 +1,5 @@
 import { readJson, writeJson } from "./json-file";
+import type { ShowRule } from "./podcasts/rules";
 
 export type Settings = {
 	musicFolders: string[];
@@ -7,6 +8,10 @@ export type Settings = {
 	wantedAlbums: string[];
 	/** Book ids picked to go on the iPod. */
 	wantedBooks: string[];
+	/** Each show's rule for what goes on the iPod, by show id. A show without one has the default (`podcasts/rules.ts`). */
+	showRules: Record<string, ShowRule>;
+	/** Episode ids picked by hand to go on the iPod. */
+	pickedEpisodes: string[];
 	/** Playlist ids picked: their tracks go on the iPod, and the playlist is kept there. */
 	wantedPlaylists: string[];
 	lastSync: number | null;
@@ -17,6 +22,8 @@ const DEFAULTS: Settings = {
 	audiobookFolders: [],
 	wantedAlbums: [],
 	wantedBooks: [],
+	showRules: {},
+	pickedEpisodes: [],
 	wantedPlaylists: [],
 	lastSync: null,
 };

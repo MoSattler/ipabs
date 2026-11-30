@@ -17,7 +17,6 @@ const episodes = (showId: string, titles: string[]): Episode[] =>
 		publishedAt: Date.UTC(2026, 10, 27 - index * 7),
 		durationMs: (38 + index * 4) * MIN,
 		sizeBytes: 45_000_000,
-		downloaded: index < 3,
 		picked: false,
 		wanted: index < 3,
 		onDevice: index === 2,
@@ -36,6 +35,7 @@ const shows: Show[] = [
 		removePlayed: true,
 		refreshedAt: Date.now(),
 		error: null,
+		source: null,
 		episodes: episodes("radiolab", ["Bliss", "Terminal Delirium", "There and Back Again", "More Perfect: Cruel and Unusual", "The Buried Bodies Case", "Octomom"]),
 	},
 	{
@@ -48,6 +48,7 @@ const shows: Show[] = [
 		removePlayed: true,
 		refreshedAt: Date.now(),
 		error: null,
+		source: "Audiobookshelf",
 		episodes: episodes("iot", ["The Printing Press", "Photosynthesis"]),
 	},
 ];
@@ -110,13 +111,33 @@ const state: AppState = {
 		{ id: "navidrome-p2", name: "Late Night", source: "Navidrome", tracks: 25, wanted: false, onDevice: 0 },
 	],
 	books: [
-		{ id: "b1", title: "Service Model", author: "Adrian Tchaikovsky", durationMs: 740 * MIN, files: 1, chapters: 24, sizeBytes: 700_000_000, wanted: true, onDevice: true, positionMs: 372 * MIN, finished: false },
-		{ id: "b2", title: "Dune", author: "Frank Herbert", durationMs: 1262 * MIN, files: 46, chapters: 46, sizeBytes: 1_000_000_000, wanted: true, onDevice: false, positionMs: null, finished: false },
-		{ id: "b3", title: "Cibola Burn", author: "James S. A. Corey", durationMs: 1207 * MIN, files: 1, chapters: 55, sizeBytes: 800_000_000, wanted: true, onDevice: true, positionMs: 0, finished: true },
-		{ id: "b4", title: "Erebus: The Story of a Ship", author: "Michael Palin", durationMs: 666 * MIN, files: 1, chapters: 30, sizeBytes: 300_000_000, wanted: false, onDevice: false, positionMs: null, finished: false },
+		{ id: "b1", title: "Service Model", author: "Adrian Tchaikovsky", durationMs: 740 * MIN, files: 1, chapters: 24, sizeBytes: 700_000_000, wanted: true, onDevice: true, positionMs: 372 * MIN, finished: false, source: "Audiobookshelf" },
+		{ id: "b2", title: "Dune", author: "Frank Herbert", durationMs: 1262 * MIN, files: 46, chapters: 46, sizeBytes: 1_000_000_000, wanted: true, onDevice: false, positionMs: null, finished: false, source: null },
+		{ id: "b3", title: "Cibola Burn", author: "James S. A. Corey", durationMs: 1207 * MIN, files: 1, chapters: 55, sizeBytes: 800_000_000, wanted: true, onDevice: true, positionMs: 0, finished: true, source: null },
+		{ id: "b4", title: "Erebus: The Story of a Ship", author: "Michael Palin", durationMs: 666 * MIN, files: 1, chapters: 30, sizeBytes: 300_000_000, wanted: false, onDevice: false, positionMs: 95 * MIN, finished: false, source: "Audiobookshelf" },
 	],
 	shows,
 	plugins: [
+		{
+			id: "audiobookshelf",
+			name: "Audiobookshelf",
+			description: "Audiobooks and podcasts from your Audiobookshelf server. Where you are in each is kept in step both ways.",
+			kinds: ["audiobook", "podcast"],
+			fields: [
+				{ key: "url", label: "Server address", kind: "url", placeholder: "https://abs.example.com" },
+				{
+					key: "apiKey",
+					label: "API key",
+					kind: "secret",
+					help: "In Audiobookshelf: Settings, API Keys, Add API Key. Older servers show an API token on your user's page instead.",
+				},
+			],
+			values: { url: "https://audiobooks.example.net" },
+			state: "connected",
+			account: "me on audiobooks.example.net",
+			error: null,
+			items: { music: 0, audiobook: 212, podcast: 1 },
+		},
 		{
 			id: "navidrome",
 			name: "Navidrome",

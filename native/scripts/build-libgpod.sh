@@ -9,6 +9,10 @@
 # Needs: brew install glib gdk-pixbuf libplist libxml2 sqlite intltool pkgconf
 set -eu
 
+if [ "$(uname)" != Darwin ]; then
+	exit 0
+fi
+
 VERSION=0.8.3
 DEBIAN_REVISION=24
 MIRROR=http://deb.debian.org/debian/pool/main/libg/libgpod

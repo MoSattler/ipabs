@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Album, Book, Device, KeepRule, Playlist, SearchResult, SyncPlan } from "../shared/model";
+import type { Album, Book, Device, Episode, Playlist, SearchResult, Show, SyncPlan } from "../shared/model";
 import { naturalCompare } from "./ids";
 import { type DeviceRecord, readDeviceRecord, writeDeviceRecord } from "./ipod/device-file";
 import { eject, filesystemType, findIpods } from "./ipod/devices";
@@ -10,14 +10,16 @@ import { MusicLibrary } from "./library/music";
 import { PLUGINS } from "./plugins";
 import { PluginHost } from "./plugins/host";
 import { Keychain, type SecretStore } from "./plugins/secrets";
-import type { Listening, PluginDefinition, PluginSettings } from "./plugins/source";
+import type { PluginDefinition, PluginSettings, SourceItem } from "./plugins/source";
 import { parseOpml, searchPodcasts } from "./podcasts/feeds";
-import { PodcastStore, type StoredEpisode, type StoredShow, wantedEpisodeIds } from "./podcasts/store";
+import { defaultRule, type ShowRule, wantedEpisodeIds } from "./podcasts/rules";
+import { PodcastStore, type StoredShow } from "./podcasts/store";
 import { SettingsFile } from "./settings";
 import { getState, patchState, toast } from "./state";
 import { Converter } from "./sync/convert";
 import { capsFor } from "./sync/formats";
-import { describePlan, type Library, locate, type Presence, planSync, readBack, type Wants } from "./sync/planner";
+import { deviceSpot, listeningChanges, type Spot } from "./sync/listening";
+import { describePlan, type Library, locate, type Presence, planSync, type Wants } from "./sync/planner";
 import { type NewPlays, newPlays } from "./sync/plays";
 import { runSync } from "./sync/syncer";
 
@@ -39,10 +41,17 @@ type LoadedDevice = {
 	fsType: string | null;
 };
 
-const EMPTY_PRESENCE: Presence = { byKey: new Map(), managed: new Map() };
+const EMPTY_PRESENCE: Presence = { byKey: new Map(), managed: new Map(), agreed: new Map() };
 const POLL_MS = 2000;
 /** Plugins' passwords and tokens are kept in the system keychain under this name. */
 const KEYCHAIN_SERVICE = "com.mosattler.ipabs";
+
+/** An item's library key, title and source. */
+function aboutItem(item: SourceItem) {
+	if (item.kind === "audiobook") return { key: item.book.key, title: item.book.title, source: item.book.source };
+	if (item.kind === "podcast") return { key: `episode:${item.episode.id}`, title: item.episode.title, source: item.show.source };
+	return { key: item.track.key, title: item.track.title, source: item.track.source };
+}
 
 /** Everything the app does, apart from the window. index.ts connects it to the webview. */
 export class App {
@@ -60,6 +69,10 @@ export class App {
 	private presence: Presence = EMPTY_PRESENCE;
 	private busy = false;
 	private mountsSeen = "";
+	/** Books and episodes whose place is being sent to their source now, by key. */
+	private readonly sendingPlace = new Set<string>();
+	/** Books and episodes whose place couldn't be sent, so the user is told once, by key. */
+	private readonly placeFailed = new Set<string>();
 	/** Tracks whose plays are being sent to their source now, by dbid. */
 	private readonly sendingPlays = new Set<string>();
 	private playsFailed = false;
@@ -73,6 +86,14 @@ export class App {
 		this.music = new MusicLibrary(join(paths.cacheDir, "music.json"), () => this.settings.get().musicFolders);
 		this.books = new AudiobookLibrary(join(paths.cacheDir, "audiobooks.json"), () => this.settings.get().audiobookFolders);
 		this.podcasts = new PodcastStore(join(paths.dataDir, "podcasts.json"), join(paths.dataDir, "episodes"));
+		const legacy = this.podcasts.takeLegacyChoices();
+		if (legacy) {
+			const { showRules, pickedEpisodes } = this.settings.get();
+			this.settings.update({
+				showRules: { ...legacy.rules, ...showRules },
+				pickedEpisodes: [...new Set([...pickedEpisodes, ...legacy.picked])],
+			});
+		}
 		this.plugins = new PluginHost([this.music, this.books, this.podcasts], options.plugins ?? PLUGINS, {
 			configPath: join(paths.dataDir, "plugins.json"),
 			secrets: options.secrets ?? new Keychain(KEYCHAIN_SERVICE),
@@ -107,12 +128,17 @@ export class App {
 
 	private wants(): Wants {
 		const settings = this.settings.get();
+		const picked = new Set(settings.pickedEpisodes);
 		return {
 			albums: new Set(settings.wantedAlbums),
 			books: new Set(settings.wantedBooks),
-			episodes: wantedEpisodeIds,
+			episodes: (show) => wantedEpisodeIds(show, this.ruleFor(show), picked),
 			playlists: new Set(settings.wantedPlaylists),
 		};
+	}
+
+	private ruleFor(show: StoredShow): ShowRule {
+		return this.settings.get().showRules[show.id] ?? defaultRule(show);
 	}
 
 	async rescan() {
@@ -181,40 +207,45 @@ export class App {
 
 	unfollow(id: string) {
 		this.podcasts.unfollow(id);
+		const { [id]: _gone, ...showRules } = this.settings.get().showRules;
+		this.settings.update({ showRules });
 		this.publish();
 	}
 
+	/** Reads the feeds again, and the plugins' servers, which may have new episodes too. */
 	async refreshShows() {
-		await this.podcasts.refresh();
+		await Promise.all([this.podcasts.refresh(), this.plugins.refresh()]);
 		this.relocate();
 		this.publish();
 	}
 
-	setShowRule(id: string, change: { keep?: KeepRule; removePlayed?: boolean }) {
-		this.podcasts.update(id, change);
+	setShowRule(id: string, change: Partial<ShowRule>) {
+		const show = this.library().shows.find((s) => s.id === id);
+		if (!show) return;
+		this.settings.update({ showRules: { ...this.settings.get().showRules, [id]: { ...this.ruleFor(show), ...change } } });
 		this.publish();
 	}
 
 	pickEpisode(id: string, picked: boolean) {
-		this.podcasts.updateEpisode(id, { picked });
+		const set = new Set(this.settings.get().pickedEpisodes);
+		if (picked) set.add(id);
+		else set.delete(id);
+		this.settings.update({ pickedEpisodes: [...set] });
 		this.publish();
 	}
 
+	/** Marks an episode played or not at its source; the iPod follows at the next sync. */
 	async markEpisode(id: string, played: boolean) {
 		for (const show of this.library().shows) {
 			const episode = show.episodes.find((e) => e.id === id);
-			if (episode) await this.saveListening(show, episode, { played, positionMs: episode.positionMs });
+			if (!episode) continue;
+			try {
+				await this.plugins.sourceOf(show.source)?.saveListening?.({ kind: "podcast", show, episode }, { played, positionMs: episode.positionMs });
+			} catch (error) {
+				toast(`Couldn't mark ${episode.title} ${played ? "played" : "unplayed"}`, (error as Error).message);
+			}
 		}
 		this.publish();
-	}
-
-	/** Tells an episode's source where it was left. */
-	private async saveListening(show: StoredShow, episode: StoredEpisode, listening: Listening) {
-		try {
-			await this.plugins.sourceOf(show.source)?.saveListening?.({ kind: "podcast", show, episode }, listening);
-		} catch (error) {
-			toast(`Couldn't save where you are in ${episode.title}`, (error as Error).message);
-		}
 	}
 
 	async importOpml(path: string) {
@@ -292,17 +323,31 @@ export class App {
 		this.publish();
 	}
 
-	/** Matches what's on the iPod to the library, and tells the sources what the iPod played. */
+	/** Matches what's on the iPod to the library, and tells the sources where the iPod is in their books and episodes. */
 	private relocate() {
 		if (!this.device) return;
 		const library = this.library();
 		this.presence = locate(this.device.list.tracks, this.device.record, library, this.device.list.playlists);
-		for (const { show, episode, listening } of readBack(this.presence, library).episodes) {
-			void this.saveListening(show, episode, listening);
-		}
+		const { toSources, agreed } = listeningChanges(library, this.presence);
+		if (agreed.length) this.rememberAgreed(agreed);
+		for (const change of toSources) void this.sendPlace(change);
 		const { plays, counted } = newPlays(library, this.presence, this.device.record.plays ?? {}, (id) => !!this.plugins.sourceOf(id)?.savePlays);
 		if (counted.length) this.rememberPlays(counted);
 		for (const play of plays) void this.sendPlays(play);
+	}
+
+	/** Remembers on the iPod where it and items' sources agree, so the next change on either side is told apart. */
+	private rememberAgreed(spots: { dbid: string; spot: Spot }[]) {
+		const device = this.device;
+		if (!device || this.busy) return;
+		const listening = (device.record.listening ??= {});
+		for (const { dbid, spot } of spots) listening[dbid] = spot;
+		this.presence = { ...this.presence, agreed: new Map(Object.entries(listening)) };
+		try {
+			writeDeviceRecord(device.mountpoint, device.record);
+		} catch {
+			// A read-only iPod (Mac-formatted, on Linux): it's worked out again next time.
+		}
 	}
 
 	/** Remembers on the iPod how many plays of tracks their sources have heard about. */
@@ -333,6 +378,25 @@ export class App {
 		} finally {
 			this.sendingPlays.delete(dbid);
 		}
+	}
+
+	/** Sends the iPod's place in a book or episode to its source. */
+	private async sendPlace({ item, dbid, spot }: { item: SourceItem; dbid: string; spot: Spot }) {
+		const { key, title, source: sourceId } = aboutItem(item);
+		const source = this.plugins.sourceOf(sourceId);
+		if (!source?.saveListening || this.sendingPlace.has(key)) return;
+		this.sendingPlace.add(key);
+		try {
+			await source.saveListening(item, { played: spot.finished, positionMs: spot.positionMs });
+			this.placeFailed.delete(key);
+			this.rememberAgreed([{ dbid, spot }]);
+		} catch (error) {
+			if (!this.placeFailed.has(key)) toast(`Couldn't send your place in ${title}`, (error as Error).message);
+			this.placeFailed.add(key);
+		} finally {
+			this.sendingPlace.delete(key);
+		}
+		this.publish();
 	}
 
 	async ejectDevice() {
@@ -513,6 +577,7 @@ export class App {
 		return this.library()
 			.books.map((book) => {
 				const track = this.presence.byKey.get(book.key);
+				const spot = track ? deviceSpot(track) : book.listening;
 				return {
 					id: book.id,
 					title: book.title,
@@ -523,11 +588,50 @@ export class App {
 					sizeBytes: book.sizeBytes,
 					wanted: wanted.has(book.id),
 					onDevice: !!track,
-					positionMs: track ? track.bookmarkMs : null,
-					finished: track ? track.playCount > 0 && track.bookmarkMs === 0 : false,
+					positionMs: spot && !spot.finished ? spot.positionMs : null,
+					finished: !!spot?.finished || !!book.listening?.finished,
+					source: this.plugins.nameOf(book.source),
 				};
 			})
 			.sort((a, b) => naturalCompare(a.author, b.author) || naturalCompare(a.title, b.title));
+	}
+
+	private describeShows(): Show[] {
+		const picked = new Set(this.settings.get().pickedEpisodes);
+		return this.library().shows.map((show) => {
+			const rule = this.ruleFor(show);
+			const wanted = wantedEpisodeIds(show, rule, picked);
+			const episodes: Episode[] = show.episodes.map((episode) => {
+				const track = this.presence.byKey.get(`episode:${episode.id}`);
+				const spot = track ? deviceSpot(track) : null;
+				return {
+					id: episode.id,
+					showId: show.id,
+					title: episode.title,
+					publishedAt: episode.publishedAt,
+					durationMs: episode.durationMs,
+					sizeBytes: episode.sizeBytes,
+					picked: picked.has(episode.id),
+					wanted: wanted.has(episode.id),
+					onDevice: !!track,
+					played: spot?.finished || episode.played,
+					positionMs: spot ? spot.positionMs : episode.positionMs,
+				};
+			});
+			return {
+				id: show.id,
+				title: show.title,
+				author: show.author,
+				feedUrl: show.feedUrl,
+				artworkUrl: show.artworkUrl,
+				keep: rule.keep,
+				removePlayed: rule.removePlayed,
+				episodes,
+				refreshedAt: show.refreshedAt,
+				error: show.error,
+				source: this.plugins.nameOf(show.source),
+			};
+		});
 	}
 
 	/** Recomputes everything the UI shows from the services' state. */
@@ -541,7 +645,7 @@ export class App {
 			albums: this.describeAlbums(),
 			playlists: this.describePlaylists(),
 			books: this.describeBooks(),
-			shows: this.podcasts.describe(new Set(this.presence.byKey.keys())),
+			shows: this.describeShows(),
 			plugins: this.plugins.describe(),
 			plan: this.busy ? getState().plan : this.planSync(),
 		});

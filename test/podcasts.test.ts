@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseDuration, parseFeed, parseOpml } from "../src/bun/podcasts/feeds";
-import { type StoredShow, wantedEpisodeIds } from "../src/bun/podcasts/store";
+import { defaultRule, wantedEpisodeIds } from "../src/bun/podcasts/rules";
+import { PodcastStore, type StoredShow } from "../src/bun/podcasts/store";
 
 const FEED = `<?xml version="1.0"?>
 <rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" version="2.0"><channel>
@@ -37,15 +41,13 @@ describe("feeds", () => {
 });
 
 describe("which episodes go on the iPod", () => {
-	const show = (over: Partial<StoredShow>): StoredShow => ({
+	const show = (source = "feeds"): StoredShow => ({
 		id: "s",
-		source: "feeds",
+		source,
 		feedUrl: "",
 		title: "",
 		author: "",
 		artworkUrl: null,
-		keep: "latest3",
-		removePlayed: true,
 		refreshedAt: 0,
 		error: null,
 		episodes: ["e1", "e2", "e3", "e4", "e5"].map((id) => ({
@@ -58,25 +60,63 @@ describe("which episodes go on the iPod", () => {
 			url: id,
 			mimeType: "audio/mpeg",
 			description: "",
-			picked: false,
 			played: false,
 			positionMs: 0,
 		})),
-		...over,
 	});
 
 	test("the newest unplayed ones, as many as the rule says", () => {
-		const s = show({});
+		const s = show();
 		s.episodes[0].played = true;
-		expect([...wantedEpisodeIds(s)]).toEqual(["e2", "e3", "e4"]);
+		expect([...wantedEpisodeIds(s, { keep: "latest3", removePlayed: true }, new Set())]).toEqual(["e2", "e3", "e4"]);
 	});
 
 	test("picked episodes too, unless they're played and the show removes played ones", () => {
-		const s = show({ keep: "manual" });
-		s.episodes[4].picked = true;
-		s.episodes[3].picked = true;
+		const s = show();
 		s.episodes[3].played = true;
-		expect([...wantedEpisodeIds(s)]).toEqual(["e5"]);
-		expect([...wantedEpisodeIds({ ...s, removePlayed: false })].sort()).toEqual(["e4", "e5"]);
+		const picked = new Set(["e4", "e5"]);
+		expect([...wantedEpisodeIds(s, { keep: "manual", removePlayed: true }, picked)]).toEqual(["e5"]);
+		expect([...wantedEpisodeIds(s, { keep: "manual", removePlayed: false }, picked)].sort()).toEqual(["e4", "e5"]);
 	});
+
+	test("a followed feed keeps its newest 3, a server's show only what's picked", () => {
+		expect(defaultRule(show())).toEqual({ keep: "latest3", removePlayed: true });
+		expect(defaultRule(show("audiobookshelf"))).toEqual({ keep: "manual", removePlayed: true });
+	});
+});
+
+describe("podcast choices saved by earlier versions", () => {
+	test("move out of the feed file once, for the settings", () => {
+		const dir = mkdtempSync(join(tmpdir(), "ipabs-feeds-"));
+		try {
+			const path = join(dir, "podcasts.json");
+			const old = { ...show(), keep: "latest1", removePlayed: false, episodes: show().episodes.map((e) => ({ ...e, picked: e.id === "e2" })) };
+			delete (old as Partial<StoredShow>).source;
+			writeFileSync(path, JSON.stringify([old]));
+
+			const store = new PodcastStore(path, join(dir, "episodes"));
+			expect(store.all()[0].source).toBe("feeds");
+			expect(store.takeLegacyChoices()).toEqual({ rules: { s: { keep: "latest1", removePlayed: false } }, picked: ["e2"] });
+			expect(store.takeLegacyChoices()).toBeNull();
+			const saved = readFileSync(path, "utf8");
+			expect(saved).not.toContain("picked");
+			expect(saved).not.toContain("latest1");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	function show(): StoredShow {
+		return {
+			id: "s",
+			source: "feeds",
+			feedUrl: "https://example.com/feed",
+			title: "A Show",
+			author: "",
+			artworkUrl: null,
+			refreshedAt: 0,
+			error: null,
+			episodes: ["e1", "e2"].map((id) => ({ id, guid: id, title: id, publishedAt: 0, durationMs: 0, sizeBytes: 0, url: id, mimeType: "audio/mpeg", description: "", played: false, positionMs: 0 })),
+		};
+	}
 });

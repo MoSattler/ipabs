@@ -3,7 +3,7 @@ import type { Book } from "../../shared/model";
 import { api } from "../api";
 import { Icon } from "../components/Icon";
 import { formatBytes, formatClock, formatLength, plural, tileColour } from "../format";
-import { useApp } from "../state/store";
+import { go, useApp } from "../state/store";
 
 type Filter = "all" | "onDevice" | "inProgress" | "notStarted" | "finished";
 
@@ -33,6 +33,7 @@ function Detail({ book }: { book: Book }) {
 					<p className="small muted" style={{ margin: "6px 0 0" }}>
 						{formatLength(book.durationMs)} · {book.files > 1 ? `${book.files} files` : "one file"}
 						{book.chapters ? ` · ${plural(book.chapters, "chapter", "chapters")}` : ""} · {formatBytes(book.sizeBytes)}
+						{book.source ? ` · from ${book.source}` : ""}
 					</p>
 				</div>
 			</div>
@@ -44,7 +45,7 @@ function Detail({ book }: { book: Book }) {
 
 			<section>
 				<p className="label">Listening position</p>
-				{book.onDevice ? (
+				{book.onDevice || book.positionMs !== null || book.finished ? (
 					<>
 						<p className="big-number">
 							{book.finished ? "Finished" : formatClock(book.positionMs ?? 0)}{" "}
@@ -54,8 +55,15 @@ function Detail({ book }: { book: Book }) {
 							</span>
 						</p>
 						<p className="small muted" style={{ marginBottom: 0 }}>
-							From the iPod, which remembers where you stopped. Syncing the position with Audiobookshelf comes with its plugin.
+							{book.source
+								? `Kept in step with ${book.source}: the iPod's place goes to the server whenever the iPod is plugged in, and a sync brings the server's place to the iPod. When both changed, the one further along wins.`
+								: "From the iPod, which remembers where you stopped."}
 						</p>
+						{!book.onDevice && (
+							<p className="small muted" style={{ marginBottom: 0 }}>
+								{book.wanted ? "Goes on the iPod at the next sync, starting from this place." : "Not on the iPod."}
+							</p>
+						)}
 					</>
 				) : (
 					<p className="muted" style={{ margin: 0 }}>
@@ -86,16 +94,24 @@ export function AudiobooksView() {
 	);
 	const selected = books.find((book) => book.id === selectedId) ?? shown[0] ?? null;
 
-	if (folders.length === 0) {
+	if (folders.length === 0 && books.length === 0) {
 		return (
 			<div className="page">
 				<div className="card empty">
 					<Icon name="book" size={40} stroke={1.4} />
 					<h2>Add your audiobook folder</h2>
-					<p>A book is one file (.m4b, .mp3), or a folder of files that's merged into one .m4b with chapters.</p>
-					<button type="button" className="btn primary" onClick={() => api.addFolder({ kind: "audiobook" })}>
-						<Icon name="plus" stroke={2.2} /> Add an audiobook folder
-					</button>
+					<p>
+						A book is one file (.m4b, .mp3), or a folder of files that's merged into one .m4b with chapters. Books on an Audiobookshelf
+						server come in once you connect it under Manage sources.
+					</p>
+					<div className="row" style={{ justifyContent: "center" }}>
+						<button type="button" className="btn primary" onClick={() => api.addFolder({ kind: "audiobook" })}>
+							<Icon name="plus" stroke={2.2} /> Add an audiobook folder
+						</button>
+						<button type="button" className="btn" onClick={() => go("sources")}>
+							Connect a server
+						</button>
+					</div>
 				</div>
 			</div>
 		);
@@ -149,7 +165,10 @@ export function AudiobooksView() {
 										style={{ border: 0, background: "none", padding: 0, textAlign: "left", cursor: "pointer" }}
 									>
 										<span className="title">{book.title}</span>
-										<span className="small muted">{book.author}</span>
+										<span className="small muted">
+											{book.author}
+											{book.source ? ` · ${book.source}` : ""}
+										</span>
 									</button>
 									<span style={{ flex: "0 1 190px", display: "flex", flexDirection: "column", gap: 5 }}>
 										<span

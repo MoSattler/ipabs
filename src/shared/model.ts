@@ -66,9 +66,11 @@ export type Book = {
 	sizeBytes: number;
 	wanted: boolean;
 	onDevice: boolean;
-	/** Where the iPod is in the book, when it's there. */
+	/** Where you are in the book: the iPod's place when it's there, else its source's. */
 	positionMs: number | null;
 	finished: boolean;
+	/** The plugin it comes from, such as "Audiobookshelf". Null for the audiobook folders. */
+	source: string | null;
 };
 
 export type KeepRule = "latest1" | "latest3" | "latest5" | "allUnplayed" | "manual";
@@ -80,7 +82,6 @@ export type Episode = {
 	publishedAt: number;
 	durationMs: number;
 	sizeBytes: number;
-	downloaded: boolean;
 	/** Picked by hand to go on the iPod. */
 	picked: boolean;
 	/** Goes on the iPod at the next sync: picked, or chosen by the show's rule. */
@@ -101,6 +102,8 @@ export type Show = {
 	episodes: Episode[];
 	refreshedAt: number;
 	error: string | null;
+	/** The plugin it comes from, such as "Audiobookshelf". Null for a feed the app follows itself. */
+	source: string | null;
 };
 
 export type SearchResult = {

@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { readJson, writeJson } from "../json-file";
+import type { Spot } from "../sync/listening";
 
 /**
  * What this app put on an iPod, kept on the iPod itself (`.ipabs/device.json`),
@@ -10,6 +11,8 @@ import { readJson, writeJson } from "../json-file";
 export type DeviceRecord = {
 	version: 1;
 	items: Record<string, { key: string; title: string; addedAt: number }>;
+	/** By dbid: the spot in a book where the iPod and the book's source last agreed. */
+	listening?: Record<string, Spot>;
 	/** Playlists this app made, by name, with the key of the library playlist they hold. Only these are changed or removed. */
 	playlists?: Record<string, string>;
 	/** By dbid: the play count already sent to a track's source as scrobbles. */

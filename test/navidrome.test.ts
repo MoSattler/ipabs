@@ -217,7 +217,7 @@ describe("Navidrome plugin", () => {
 describe("plays on the iPod", () => {
 	const track = (key: string, source = "navidrome") => ({ key, source }) as LibraryTrack;
 	const onDevice = (dbid: string, playCount: number) => ({ dbid, playCount, lastPlayed: 500 }) as HelperTrack;
-	const presence = (tracks: Record<string, HelperTrack>): Presence => ({ byKey: new Map(Object.entries(tracks)), managed: new Map() });
+	const presence = (tracks: Record<string, HelperTrack>): Presence => ({ byKey: new Map(Object.entries(tracks)), managed: new Map(), agreed: new Map() });
 	const library = (tracks: LibraryTrack[]): Library => ({ tracks, books: [], shows: [] });
 	const takes = (id: string) => id === "navidrome";
 

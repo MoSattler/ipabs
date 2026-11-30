@@ -5,6 +5,7 @@ import { pathKey, shortHash } from "../ids";
 import { readJson, writeJson } from "../json-file";
 import { AUDIOBOOK_FOLDERS, type Source, type SourceItem } from "../plugins/source";
 import { findArtwork } from "../sync/artwork";
+import type { Spot } from "../sync/listening";
 import type { Library } from "../sync/planner";
 import { audioFilesIn, isAudioFile, subfoldersOf } from "./files";
 import { type AudioInfo, readAudio } from "./music";
@@ -31,6 +32,8 @@ export type LibraryBook = {
 	/** The first file's audio format, which decides whether a single-file book is copied as it is. */
 	audio: AudioInfo;
 	signature: string;
+	/** Where the source says you are in the book, for sources that keep track (Audiobookshelf). */
+	listening?: Spot | null;
 };
 
 /**
