@@ -10,8 +10,10 @@ import { readJson, writeJson } from "../../json-file";
 import type { LibraryBook } from "../../library/audiobooks";
 import type { StoredEpisode, StoredShow } from "../../podcasts/store";
 import type { Library } from "../../sync/planner";
-import type { CoverItem, Listening, PluginContext, PluginDefinition, Source, SourceItem } from "../source";
-import { AbsClient, type AbsItem, type AbsMedia, type AbsProgress } from "./client";
+import { serverAddress } from "../address";
+import { REDIRECT_URI } from "../browser";
+import type { CoverItem, Listening, PluginContext, PluginDefinition, SignedIn, Source, SourceItem } from "../source";
+import { AbsClient, type AbsItem, type AbsMedia, type AbsProgress, type AbsSession } from "./client";
 
 export const AUDIOBOOKSHELF = "audiobookshelf";
 
@@ -158,6 +160,10 @@ class AudiobookshelfSource implements Source {
 		return { tracks: [], books: this.books, shows: this.shows };
 	}
 
+	signOut() {
+		return this.client.signOut();
+	}
+
 	async refresh() {
 		const [{ mediaProgress }, libraries] = await Promise.all([this.client.me(), this.client.libraries()]);
 		const progress = new Map(mediaProgress.map((p) => [p.episodeId ? `${p.libraryItemId}/${p.episodeId}` : p.libraryItemId, p]));
@@ -271,6 +277,11 @@ class AudiobookshelfSource implements Source {
 	}
 }
 
+/** Who a new session is, and the session to keep. */
+function signedIn(url: string, { username, session }: { username: string; session: AbsSession }): SignedIn {
+	return { account: `${username} on ${new URL(serverAddress(url)).host}`, credentials: session };
+}
+
 export const audiobookshelf: PluginDefinition = {
 	id: AUDIOBOOKSHELF,
 	name: "Audiobookshelf",
@@ -278,19 +289,21 @@ export const audiobookshelf: PluginDefinition = {
 	kinds: ["audiobook", "podcast"],
 	fields: [
 		{ key: "url", label: "Server address", kind: "url", placeholder: "https://abs.example.com" },
-		{
-			key: "apiKey",
-			label: "API key",
-			kind: "secret",
-			help: "In Audiobookshelf: Settings, API Keys, Add API Key. Older servers show an API token on your user's page instead.",
-		},
+		{ key: "username", label: "Username", kind: "text" },
+		{ key: "password", label: "Password", kind: "secret", help: "Used once to sign in. Like the Audiobookshelf app, ipabs keeps a session, not your password." },
 	],
-	async check(settings) {
-		const client = new AbsClient(settings.url, settings.apiKey);
-		const { username } = await client.me();
-		return `${username} on ${client.host}`;
+	async signIn(settings) {
+		return signedIn(settings.url, await AbsClient.signIn(settings.url, settings.username, settings.password));
 	},
-	create(settings, context) {
-		return new AudiobookshelfSource(new AbsClient(settings.url, settings.apiKey), context);
+	sso: {
+		fields: ["url"],
+		help: `Your Audiobookshelf has to allow ipabs once: in Settings, Authentication, add ${REDIRECT_URI} to Allowed Mobile Redirect URIs.`,
+		async signIn(settings, browser) {
+			return signedIn(settings.url, await AbsClient.signInWithBrowser(settings.url, browser));
+		},
+	},
+	create(settings, credentials, context) {
+		const session = { accessToken: credentials.accessToken ?? "", refreshToken: credentials.refreshToken ?? "" };
+		return new AudiobookshelfSource(new AbsClient(settings.url, session, (renewed) => context.saveCredentials(renewed)), context);
 	},
 };

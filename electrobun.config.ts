@@ -7,6 +7,8 @@ export default {
 		identifier: "com.mosattler.ipabs",
 		// release-please bumps the version in package.json when it prepares a release.
 		version: packageJson.version,
+		// ipabs://oauth: where a server sends the browser back after single sign-on (macOS only in Electrobun).
+		urlSchemes: ["ipabs"],
 	},
 	build: {
 		mainProcess: "bun",

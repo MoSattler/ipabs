@@ -33,11 +33,15 @@ export type Requests = {
 	ejectDevice: Req<{}>;
 	selectDevice: Req<{ mountpoint: string }>;
 	/**
-	 * Tries a plugin's settings on its server, saves them and brings its items
-	 * in. A secret left empty keeps the saved one. Rejects with a message for
-	 * the user when the settings don't work.
+	 * Signs in to a plugin's server with what the user typed, keeps the
+	 * sign-in and brings its items in. Rejects with a message for the user when
+	 * the server says no.
 	 */
 	connectPlugin: Req<{ id: string; values: Record<string, string> }>;
+	/** The same through the server's single sign-on: resolves once the user has signed in, in the browser. */
+	connectPluginWithBrowser: Req<{ id: string; values: Record<string, string> }>;
+	/** Gives up on the single sign-on that's waiting for the browser. */
+	cancelBrowserSignIn: Req<{}>;
 	/** Forgets a plugin's settings and downloads. What it put on the iPod stays. */
 	disconnectPlugin: Req<{ id: string }>;
 	/** Reads a plugin's server again. */

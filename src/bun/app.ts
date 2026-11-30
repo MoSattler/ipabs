@@ -8,6 +8,7 @@ import { type HelperInfo, type HelperList, IpodHelper } from "./ipod/helper";
 import { AudiobookLibrary } from "./library/audiobooks";
 import { MusicLibrary } from "./library/music";
 import { PLUGINS } from "./plugins";
+import { BrowserSignIn } from "./plugins/browser";
 import { PluginHost } from "./plugins/host";
 import { Keychain, type SecretStore } from "./plugins/secrets";
 import type { CoverItem, PluginDefinition, PluginSettings, SourceItem } from "./plugins/source";
@@ -78,6 +79,8 @@ export class App {
 	private readonly plugins: PluginHost;
 	private readonly helper: IpodHelper | null;
 	private readonly converter: Converter | null;
+	/** Single sign-on in the system browser, where the system hands links back to the app (macOS). */
+	private readonly browser: BrowserSignIn | null;
 	private device: LoadedDevice | null = null;
 	private deviceError: { mountpoint: string; name: string; message: string } | null = null;
 	private selected: string | null = null;
@@ -94,9 +97,14 @@ export class App {
 
 	constructor(
 		private readonly paths: AppPaths,
-		/** Tests swap in their own plugins and secret store. */
-		options: { plugins?: PluginDefinition[]; secrets?: SecretStore } = {},
+		/**
+		 * Tests swap in their own plugins and secret store. `openInBrowser` opens
+		 * a page in the system browser, where the system can hand the app its
+		 * links back; without it, there's no single sign-on.
+		 */
+		options: { plugins?: PluginDefinition[]; secrets?: SecretStore; openInBrowser?: (url: string) => void } = {},
 	) {
+		this.browser = options.openInBrowser ? new BrowserSignIn(options.openInBrowser) : null;
 		this.settings = new SettingsFile(join(paths.dataDir, "settings.json"));
 		this.music = new MusicLibrary(join(paths.cacheDir, "music.json"), () => this.settings.get().musicFolders);
 		this.books = new AudiobookLibrary(join(paths.cacheDir, "audiobooks.json"), () => this.settings.get().audiobookFolders);
@@ -509,6 +517,23 @@ export class App {
 		if (plugin) toast(`${plugin.name} is connected`, plugin.account ?? undefined);
 	}
 
+	/** Signs in through a plugin's single sign-on, in the browser, and connects it. Throws a message for the user when that fails. */
+	async connectPluginWithBrowser(id: string, values: PluginSettings) {
+		if (!this.browser) throw new Error("Single sign-on works on macOS only for now.");
+		await this.plugins.connectWithBrowser(id, values, this.browser);
+		const plugin = this.plugins.describe().find((p) => p.id === id);
+		if (plugin) toast(`${plugin.name} is connected`, plugin.account ?? undefined);
+	}
+
+	cancelBrowserSignIn() {
+		this.browser?.cancel();
+	}
+
+	/** A link the system handed to the app, such as the end of a single sign-on. */
+	openLink(url: string) {
+		this.browser?.receive(url);
+	}
+
 	async disconnectPlugin(id: string) {
 		await this.plugins.disconnect(id);
 	}
@@ -686,7 +711,7 @@ export class App {
 			playlists: this.describePlaylists(),
 			books: this.describeBooks(),
 			shows: this.describeShows(),
-			plugins: this.plugins.describe(),
+			plugins: this.plugins.describe().map((plugin) => (this.browser ? plugin : { ...plugin, sso: null })),
 			plan: this.busy ? getState().plan : this.planSync(),
 		});
 	}

@@ -165,15 +165,18 @@ export const navidrome: PluginDefinition = {
 	kinds: ["music"],
 	fields: [
 		{ key: "url", label: "Server address", kind: "url", placeholder: "https://music.example.com" },
-		{ key: "username", label: "Username", kind: "text" },
-		{ key: "password", label: "Password", kind: "secret" },
+		{
+			key: "apiKey",
+			label: "API key",
+			kind: "secret",
+			help: "In Navidrome 0.65 or later: Settings, Players, Create. Name the player ipabs, copy its API key, then save it. Revoking the key there signs ipabs out.",
+		},
 	],
-	async check(settings) {
-		const client = new SubsonicClient(settings.url, settings.username, settings.password);
-		await client.ping();
-		return `${settings.username} on ${client.host}`;
+	async signIn(settings) {
+		const client = new SubsonicClient(settings.url, settings.apiKey);
+		return { account: `${await client.username()} on ${client.host}`, credentials: { apiKey: settings.apiKey } };
 	},
-	create(settings, context) {
-		return new NavidromeSource(new SubsonicClient(settings.url, settings.username, settings.password), context);
+	create(settings, credentials, context) {
+		return new NavidromeSource(new SubsonicClient(settings.url, credentials.apiKey ?? ""), context);
 	},
 };

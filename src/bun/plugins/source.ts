@@ -7,6 +7,7 @@
  * everything else: the iPod, conversion, the sync plan and its safety rules.
  */
 import type { Kind, PluginField } from "../../shared/model";
+import type { Browser } from "./browser";
 import type { LibraryBook } from "../library/audiobooks";
 import type { LibraryTrack } from "../library/music";
 import type { StoredEpisode, StoredShow } from "../podcasts/store";
@@ -53,17 +54,27 @@ export interface Source {
 	 * plays since the last report; `lastPlayedAt` is when the latest ended.
 	 */
 	savePlays?(track: LibraryTrack, plays: { count: number; lastPlayedAt: number }): Promise<void>;
+	/** Ends its session on the server, when the plugin is disconnected or signs in again. */
+	signOut?(): Promise<void>;
 }
 
-/** A plugin's settings by field key. Secret fields come from the keychain. */
+/** A plugin's settings by field key, as the user typed them. */
 export type PluginSettings = Record<string, string>;
+
+/** What a plugin keeps in the system keychain to reach its server: a session token or an API key, never a password. */
+export type Credentials = Record<string, string>;
 
 export type PluginContext = {
 	/** Its own folder for what can be fetched again: downloads, covers, its last listing. */
 	cacheDir: string;
 	/** Its own folder for what can't, such as what it already sent back to the server. */
 	dataDir: string;
+	/** Keeps new credentials in the keychain, such as session tokens the server just renewed. */
+	saveCredentials(credentials: Credentials): Promise<void>;
 };
+
+/** Who a sign-in is, such as "mo on abs.example.com", and the credentials to keep. */
+export type SignedIn = { account: string; credentials: Credentials };
 
 /** A plugin connects the app to a server, such as Audiobookshelf or Navidrome. */
 export type PluginDefinition = {
@@ -74,13 +85,23 @@ export type PluginDefinition = {
 	kinds: Kind[];
 	fields: PluginField[];
 	/**
-	 * Tries the settings on the server and says who they sign in as, such as
-	 * "mo on abs.example.com". Throws a message for the user when they don't work.
+	 * Signs in on the server with what the user typed, and returns the
+	 * credentials to keep: a session in place of a password, or an API key.
+	 * Throws a message for the user when the server says no.
 	 */
-	check(settings: PluginSettings): Promise<string>;
+	signIn(settings: PluginSettings): Promise<SignedIn>;
+	/** Signing in through the server's single sign-on instead, in the browser. */
+	sso?: {
+		/** The fields it needs, such as the server address. */
+		fields: string[];
+		/** What the server's admin has to allow first, in a few words. */
+		help: string;
+		signIn(settings: PluginSettings, browser: Browser): Promise<SignedIn>;
+	};
 	/**
-	 * The source, from settings that worked before. It must not wait on the
-	 * server: until `refresh()` it lists what it had last time, or nothing.
+	 * The source, from the settings that aren't secret and the credentials kept
+	 * at sign-in. It must not wait on the server: until `refresh()` it lists
+	 * what it had last time, or nothing.
 	 */
-	create(settings: PluginSettings, context: PluginContext): Source;
+	create(settings: PluginSettings, credentials: Credentials, context: PluginContext): Source;
 };

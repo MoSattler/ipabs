@@ -156,7 +156,11 @@ export type SyncProgress = {
 
 export type Toast = { id: number; text: string; sub?: string };
 
-/** A setting a plugin asks for. Secret values are kept in the system keychain and never sent to the UI. */
+/**
+ * A setting a plugin asks for. A secret is only used to sign in: it isn't
+ * kept as typed, and never sent to the UI. What the plugin keeps instead (a
+ * session or an API key) goes in the system keychain.
+ */
 export type PluginField = {
 	key: string;
 	label: string;
@@ -172,6 +176,8 @@ export type PluginInfo = {
 	description: string;
 	kinds: Kind[];
 	fields: PluginField[];
+	/** Signing in through the server's single sign-on, in the browser: the fields it needs, and what the server's admin has to allow first. Null when the plugin or the system can't. */
+	sso: { fields: string[]; help: string } | null;
 	/** What was entered last time, without the secrets. */
 	values: Record<string, string>;
 	/** Off until it's connected. Connecting while it reads the server; an error when that failed. */
