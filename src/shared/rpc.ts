@@ -13,6 +13,8 @@ export type Requests = {
 	setAlbumsWanted: Req<{ ids: string[]; wanted: boolean }>;
 	setPlaylistWanted: Req<{ id: string; wanted: boolean }>;
 	setBookWanted: Req<{ id: string; wanted: boolean }>;
+	/** An album's, book's or show's cover from its source, as a small JPEG's data URL. Null when it has none. */
+	getCover: Req<{ kind: "album" | "book" | "show"; id: string }, string | null>;
 	searchPodcasts: Req<{ term: string }, SearchResult[]>;
 	/** Follows a show by its feed address. Resolves once its episodes are read. */
 	followShow: Req<{ feedUrl: string }>;

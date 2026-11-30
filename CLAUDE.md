@@ -19,6 +19,7 @@ Stack: Electrobun 2 (Bun main process + system webview), React 19, Vite 7, plain
 - `src/bun/` is the main process. `index.ts` is the only file that imports `electrobun/main`; `app.ts` holds everything else, so it can be driven without a window.
 - `src/mainview/` is UI only and reaches the main process through `api/` (`rpc.ts` in the app, `mock.ts` in a browser). `src/shared/rpc.ts` is the contract: a new request needs its type there, a handler in `index.ts` and a mock.
 - The main process owns `AppState` (`state.ts`) and pushes patches; `App.publish()` recomputes what the UI shows.
+- Covers reach the UI through the `getCover` request, never in pushed state: the album's, book's or show's source delivers it (`Source.artwork`, with a plugin's own sign-in), and `App.cover()` shrinks it once into `thumbnails/` in the cache folder and answers with a data URL.
 
 ## Plugins (`src/bun/plugins/`)
 

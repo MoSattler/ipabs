@@ -32,7 +32,8 @@ export async function download(url: string, path: string, request: DownloadReque
 		clearTimeout(timer);
 		timer = setTimeout(() => controller.abort(), STALL_TIMEOUT_MS);
 	};
-	const temp = `${path}.part`;
+	// A temp file of its own, so two downloads of one file at once can't mix.
+	const temp = `${path}.${crypto.randomUUID()}.part`;
 	try {
 		const response = await fetch(url, {
 			method: request.body ? "POST" : "GET",

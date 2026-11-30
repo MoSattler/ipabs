@@ -24,6 +24,12 @@ export type SourceItem =
 	| { kind: "audiobook"; book: LibraryBook }
 	| { kind: "podcast"; show: StoredShow; episode: StoredEpisode };
 
+/** Something with a cover: an album, through any of its tracks, a book, or a show. A `SourceItem` is one too. */
+export type CoverItem =
+	| { kind: "music"; track: LibraryTrack }
+	| { kind: "audiobook"; book: LibraryBook }
+	| { kind: "podcast"; show: StoredShow };
+
 /** Where an episode was left: from the iPod, or from the user marking it played. */
 export type Listening = { played: boolean; positionMs: number };
 
@@ -35,8 +41,12 @@ export interface Source {
 	refresh(): Promise<void>;
 	/** Local files holding an item's audio, in playing order: its own files, or downloads of them. */
 	files(item: SourceItem): Promise<string[]>;
-	/** The item's cover, saved as an image file in `artDir`, or null when it has none. */
-	artwork(item: SourceItem, artDir: string): Promise<string | null>;
+	/**
+	 * The cover of an album, book or show, saved as an image file in `artDir`,
+	 * or null when it has none: the one a server has, for a plugin. The sync
+	 * puts it on the iPod, and the app's lists show it.
+	 */
+	artwork(item: CoverItem, artDir: string): Promise<string | null>;
 	/** Takes in where an episode was left. Sources without episodes leave it out. */
 	saveListening?(item: SourceItem, listening: Listening): void | Promise<void>;
 	/**
