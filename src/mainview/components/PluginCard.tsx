@@ -19,29 +19,35 @@ const STATE: Record<PluginInfo["state"], { text: string; pill: string }> = {
 
 function ConnectForm({ plugin, onDone, onCancel }: { plugin: PluginInfo; onDone: () => void; onCancel?: () => void }) {
 	const [values, setValues] = useState<Record<string, string>>(() => ({ ...plugin.values }));
-	const [busy, setBusy] = useState(false);
+	/** Signing in with the form, or through single sign-on in the browser. */
+	const [busy, setBusy] = useState<"form" | "browser" | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const saved = plugin.state !== "off";
+	const ssoHelpId = `${plugin.id}-sso-help`;
 
-	async function submit(event: FormEvent) {
-		event.preventDefault();
-		setBusy(true);
+	async function connect(how: "form" | "browser") {
+		setBusy(how);
 		setError(null);
 		try {
-			await api.connectPlugin({ id: plugin.id, values });
+			if (how === "browser") await api.connectPluginWithBrowser({ id: plugin.id, values });
+			else await api.connectPlugin({ id: plugin.id, values });
 			onDone();
 		} catch (problem) {
 			setError((problem as Error).message);
 		} finally {
-			setBusy(false);
+			setBusy(null);
 		}
+	}
+
+	function submit(event: FormEvent) {
+		event.preventDefault();
+		void connect("form");
 	}
 
 	return (
 		<form onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
 			{plugin.fields.map((field) => {
 				const id = `${plugin.id}-${field.key}`;
-				const keepsSaved = field.kind === "secret" && saved;
 				return (
 					<div key={field.key} className="field">
 						<label htmlFor={id}>{field.label}</label>
@@ -52,8 +58,8 @@ function ConnectForm({ plugin, onDone, onCancel }: { plugin: PluginInfo; onDone:
 							inputMode={field.kind === "url" ? "url" : undefined}
 							autoComplete="off"
 							spellCheck={false}
-							required={!keepsSaved}
-							placeholder={keepsSaved ? "Saved in the keychain. Type to replace it." : field.placeholder}
+							required
+							placeholder={field.placeholder}
 							value={values[field.key] ?? ""}
 							onChange={(e) => setValues({ ...values, [field.key]: e.target.value })}
 							aria-describedby={field.help ? `${id}-help` : undefined}
@@ -72,15 +78,30 @@ function ConnectForm({ plugin, onDone, onCancel }: { plugin: PluginInfo; onDone:
 				</p>
 			)}
 			<div className="row">
-				<button type="submit" className="btn small primary" disabled={busy}>
-					{busy ? "Connecting…" : saved ? "Save" : "Connect"}
+				<button type="submit" className="btn small primary" disabled={busy !== null}>
+					{busy === "form" ? "Connecting…" : saved ? "Save" : "Connect"}
 				</button>
+				{plugin.sso &&
+					(busy === "browser" ? (
+						<button type="button" className="btn small" onClick={() => api.cancelBrowserSignIn({})}>
+							Stop waiting
+						</button>
+					) : (
+						<button type="button" className="btn small" disabled={busy !== null} onClick={() => void connect("browser")} aria-describedby={ssoHelpId}>
+							Sign in with SSO
+						</button>
+					))}
 				{onCancel && (
-					<button type="button" className="btn small" onClick={onCancel} disabled={busy}>
+					<button type="button" className="btn small" onClick={onCancel} disabled={busy !== null}>
 						Cancel
 					</button>
 				)}
 			</div>
+			{plugin.sso && (
+				<span id={ssoHelpId} className="tiny muted" aria-live="polite">
+					{busy === "browser" ? "Finish signing in in your browser. ipabs connects once you're in." : `SSO needs only the server address. ${plugin.sso.help}`}
+				</span>
+			)}
 		</form>
 	);
 }

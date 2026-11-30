@@ -51,28 +51,37 @@ type Pretend = {
 	noEmptySearch: boolean;
 	scrobbles: { id: string; time: number }[];
 	calls: string[];
+	/** The forms of the downloads asked for. */
+	downloads: URLSearchParams[];
+	/** Answer like a server from before API keys, which wants a username. */
+	old: boolean;
+	/** Every request's address query: the key must never be in one. */
+	queries: string[];
 	stop(): void;
 };
 
+const KEY = "nds_theRightKey0123456789";
+
 function pretendServer(files: Record<string, string>): Pretend {
-	const pretend = { songs: [], playlist: [], starred: [], noEmptySearch: false, scrobbles: [], calls: [] } as unknown as Pretend;
+	const pretend = { songs: [], playlist: [], starred: [], noEmptySearch: false, scrobbles: [], calls: [], downloads: [], old: false, queries: [] } as unknown as Pretend;
 	const ok = (body: Record<string, unknown> = {}) => Response.json({ "subsonic-response": { status: "ok", version: "1.16.1", type: "navidrome", ...body } });
+	const failed = (code: number, message: string) => Response.json({ "subsonic-response": { status: "failed", error: { code, message } } });
 	const server = Bun.serve({
 		port: 0,
-		fetch(request) {
+		async fetch(request) {
 			const url = new URL(request.url);
-			const q = url.searchParams;
+			pretend.queries.push(url.search);
+			// Form posts, as OpenSubsonic's formPost allows.
+			const q = new URLSearchParams(request.method === "POST" ? await request.text() : url.search);
 			const method = url.pathname.replace("/rest/", "");
-			const salt = q.get("s") ?? "";
-			const token = new Bun.CryptoHasher("md5").update(`sesame${salt}`).digest("hex");
-			if (q.get("u") !== "mo" || q.get("t") !== token || salt.length < 6) {
-				return Response.json({ "subsonic-response": { status: "failed", error: { code: 40, message: "Wrong username or password" } } });
-			}
+			if (pretend.old && !q.has("u")) return failed(10, "Required parameter is missing: u");
+			if (["u", "p", "t", "s"].some((name) => q.has(name))) return failed(43, "Multiple conflicting authentication mechanisms provided");
+			if (q.get("apiKey") !== KEY) return failed(44, "Invalid API key");
 			pretend.calls.push(method);
 			const byId = (id: string) => pretend.songs.find((s) => s.id === id)!;
 			switch (method) {
-				case "ping":
-					return ok();
+				case "tokenInfo":
+					return ok({ tokenInfo: { username: "mo" } });
 				case "search3": {
 					const offset = Number(q.get("songOffset"));
 					const count = Number(q.get("songCount"));
@@ -90,6 +99,7 @@ function pretendServer(files: Record<string, string>): Pretend {
 				case "getStarred2":
 					return ok({ starred2: { song: pretend.starred.map(byId) } });
 				case "download": {
+					pretend.downloads.push(q);
 					const file = files[q.get("id") ?? ""];
 					return file ? new Response(Bun.file(file)) : ok({ status: "failed", error: { code: 70, message: "Not found" } });
 				}
@@ -113,7 +123,7 @@ let server: Pretend;
 const source = (name: string): Source => {
 	const cacheDir = join(root, name);
 	mkdirSync(cacheDir, { recursive: true });
-	return navidrome.create({ url: server.url, username: "mo", password: "sesame" }, { cacheDir, dataDir: join(root, `${name}-data`) });
+	return navidrome.create({ url: server.url }, { apiKey: KEY }, { cacheDir, dataDir: join(root, `${name}-data`), saveCredentials: async () => {} });
 };
 
 beforeAll(async () => {
@@ -135,9 +145,27 @@ afterAll(() => {
 });
 
 describe("Navidrome plugin", () => {
-	test("checking the settings names the account, and a wrong password is refused", async () => {
-		expect(await navidrome.check({ url: server.url, username: "mo", password: "sesame" })).toBe(`mo on ${new URL(server.url).host}`);
-		await expect(navidrome.check({ url: server.url, username: "mo", password: "wrong" })).rejects.toThrow("didn't accept that username and password");
+	test("signing in names the account and keeps the API key; a wrong key is refused", async () => {
+		expect(await navidrome.signIn({ url: server.url, apiKey: KEY })).toEqual({ account: `mo on ${new URL(server.url).host}`, credentials: { apiKey: KEY } });
+		await expect(navidrome.signIn({ url: server.url, apiKey: "nds_wrong" })).rejects.toThrow("didn't accept that API key");
+	});
+
+	test("a server from before API keys is asked to update", async () => {
+		server.old = true;
+		try {
+			await expect(navidrome.signIn({ url: server.url, apiKey: KEY })).rejects.toThrow("Update it to 0.65 or later.");
+		} finally {
+			server.old = false;
+		}
+	});
+
+	test("the key travels in a form, never in an address", async () => {
+		server.queries = [];
+		const nd = source("form");
+		await nd.refresh();
+		await nd.files({ kind: "music", track: nd.catalog().tracks[1] });
+		expect(server.queries.length).toBeGreaterThan(3);
+		expect(server.queries.every((query) => query === "")).toBe(true);
 	});
 
 	test("lists the songs, its playlists and the starred ones as a playlist", async () => {
@@ -179,6 +207,8 @@ describe("Navidrome plugin", () => {
 		await nd.files({ kind: "music", track: first });
 		await nd.files({ kind: "music", track: first });
 		expect(server.calls.filter((c) => c === "download")).toHaveLength(1);
+		// The original file, whatever the key's player transcodes to.
+		expect(server.downloads.at(-1)?.get("format")).toBe("raw");
 
 		const missing: LibraryTrack = { ...first, path: "gone", key: "track:navidrome:gone" };
 		await expect(nd.files({ kind: "music", track: missing })).rejects.toThrow("didn't hand over the file");
@@ -197,7 +227,8 @@ describe("Navidrome plugin", () => {
 			dataDir: join(root, "host", "data"),
 			onChange: () => {},
 		});
-		await host.connect("navidrome", { url: server.url, username: "mo", password: "sesame" });
+		await host.connect("navidrome", { url: server.url, apiKey: KEY });
+		expect(memory.get("navidrome.credentials")).toBe(JSON.stringify({ apiKey: KEY }));
 		expect(host.library().playlists?.map((playlist) => playlist.name)).toEqual(["Starred", "Road Trip"]);
 		expect(host.library().tracks).toHaveLength(3);
 	});
