@@ -7,8 +7,12 @@ import { eject, filesystemType, findIpods } from "./ipod/devices";
 import { type HelperInfo, type HelperList, IpodHelper } from "./ipod/helper";
 import { AudiobookLibrary } from "./library/audiobooks";
 import { MusicLibrary } from "./library/music";
+import { PLUGINS } from "./plugins";
+import { PluginHost } from "./plugins/host";
+import { Keychain } from "./plugins/secrets";
+import type { Listening, PluginSettings } from "./plugins/source";
 import { parseOpml, searchPodcasts } from "./podcasts/feeds";
-import { PodcastStore, wantedEpisodeIds } from "./podcasts/store";
+import { PodcastStore, type StoredEpisode, type StoredShow, wantedEpisodeIds } from "./podcasts/store";
 import { SettingsFile } from "./settings";
 import { getState, patchState, toast } from "./state";
 import { Converter } from "./sync/convert";
@@ -36,6 +40,8 @@ type LoadedDevice = {
 
 const EMPTY_PRESENCE: Presence = { byKey: new Map(), managed: new Map() };
 const POLL_MS = 2000;
+/** Plugins' passwords and tokens are kept in the system keychain under this name. */
+const KEYCHAIN_SERVICE = "com.mosattler.ipabs";
 
 /** Everything the app does, apart from the window. index.ts connects it to the webview. */
 export class App {
@@ -43,6 +49,8 @@ export class App {
 	private readonly music: MusicLibrary;
 	private readonly books: AudiobookLibrary;
 	private readonly podcasts: PodcastStore;
+	/** Every source: the built-in folders and feeds, and the connected plugins. */
+	private readonly plugins: PluginHost;
 	private readonly helper: IpodHelper | null;
 	private readonly converter: Converter | null;
 	private device: LoadedDevice | null = null;
@@ -54,9 +62,19 @@ export class App {
 
 	constructor(private readonly paths: AppPaths) {
 		this.settings = new SettingsFile(join(paths.dataDir, "settings.json"));
-		this.music = new MusicLibrary(join(paths.cacheDir, "music.json"));
-		this.books = new AudiobookLibrary(join(paths.cacheDir, "audiobooks.json"));
+		this.music = new MusicLibrary(join(paths.cacheDir, "music.json"), () => this.settings.get().musicFolders);
+		this.books = new AudiobookLibrary(join(paths.cacheDir, "audiobooks.json"), () => this.settings.get().audiobookFolders);
 		this.podcasts = new PodcastStore(join(paths.dataDir, "podcasts.json"), join(paths.dataDir, "episodes"));
+		this.plugins = new PluginHost([this.music, this.books, this.podcasts], PLUGINS, {
+			configPath: join(paths.dataDir, "plugins.json"),
+			secrets: new Keychain(KEYCHAIN_SERVICE),
+			cacheDir: join(paths.cacheDir, "plugins"),
+			dataDir: join(paths.dataDir, "plugins"),
+			onChange: () => {
+				this.relocate();
+				this.publish();
+			},
+		});
 		this.helper = paths.helper ? new IpodHelper(paths.helper) : null;
 		this.converter = paths.ffmpeg
 			? new Converter(paths.ffmpeg, paths.ffprobe, join(paths.cacheDir, "converted"), paths.audioToolbox)
@@ -67,15 +85,16 @@ export class App {
 		patchState({ ready: true, tools: { ffmpeg: !!this.converter, helper: !!this.helper } });
 		this.publish();
 		await this.rescan();
+		await this.plugins.start();
 		await this.pollDevices();
 		setInterval(() => void this.pollDevices(), POLL_MS);
-		void this.podcasts.refresh().then(() => this.publish());
+		void this.refreshShows();
 	}
 
 	// --- Library --------------------------------------------------------------
 
 	private library(): Library {
-		return { tracks: this.music.all(), books: this.books.all(), shows: this.podcasts.all() };
+		return this.plugins.library();
 	}
 
 	private wants(): Wants {
@@ -85,9 +104,8 @@ export class App {
 
 	async rescan() {
 		patchState({ scanning: true });
-		const { musicFolders, audiobookFolders } = this.settings.get();
-		const { unreadable } = await this.music.scan(musicFolders);
-		await this.books.scan(audiobookFolders);
+		const { unreadable } = await this.music.scan(this.settings.get().musicFolders);
+		await this.books.refresh();
 		patchState({ scanning: false });
 		if (unreadable) toast(`${unreadable} ${unreadable === 1 ? "file" : "files"} couldn't be read`, "They're left out of the library.");
 		this.relocate();
@@ -156,9 +174,26 @@ export class App {
 		this.publish();
 	}
 
-	setEpisode(id: string, change: { picked?: boolean; played?: boolean }) {
-		this.podcasts.updateEpisode(id, change);
+	pickEpisode(id: string, picked: boolean) {
+		this.podcasts.updateEpisode(id, { picked });
 		this.publish();
+	}
+
+	async markEpisode(id: string, played: boolean) {
+		for (const show of this.library().shows) {
+			const episode = show.episodes.find((e) => e.id === id);
+			if (episode) await this.saveListening(show, episode, { played, positionMs: episode.positionMs });
+		}
+		this.publish();
+	}
+
+	/** Tells an episode's source where it was left. */
+	private async saveListening(show: StoredShow, episode: StoredEpisode, listening: Listening) {
+		try {
+			await this.plugins.sourceOf(show.source)?.saveListening?.({ kind: "podcast", show, episode }, listening);
+		} catch (error) {
+			toast(`Couldn't save where you are in ${episode.title}`, (error as Error).message);
+		}
 	}
 
 	async importOpml(path: string) {
@@ -236,12 +271,14 @@ export class App {
 		this.publish();
 	}
 
-	/** Matches what's on the iPod to the library, and takes in what the iPod played. */
+	/** Matches what's on the iPod to the library, and tells the sources what the iPod played. */
 	private relocate() {
 		if (!this.device) return;
-		this.presence = locate(this.device.list.tracks, this.device.record, this.library());
-		const { episodes } = readBack(this.presence, this.library());
-		for (const episode of episodes) this.podcasts.updateEpisode(episode.id, { played: episode.played, positionMs: episode.positionMs });
+		const library = this.library();
+		this.presence = locate(this.device.list.tracks, this.device.record, library);
+		for (const { show, episode, listening } of readBack(this.presence, library).episodes) {
+			void this.saveListening(show, episode, listening);
+		}
 	}
 
 	async ejectDevice() {
@@ -286,7 +323,7 @@ export class App {
 			const outcome = await runSync(plan, {
 				helper: this.helper,
 				converter: this.converter,
-				podcasts: this.podcasts,
+				sourceOf: (id) => this.plugins.sourceOf(id),
 				artDir: join(this.paths.cacheDir, "art"),
 				planPath: join(this.paths.cacheDir, "sync-plan.json"),
 				mountpoint: device.mountpoint,
@@ -302,6 +339,23 @@ export class App {
 			this.busy = false;
 		}
 		await this.loadDevice(device.mountpoint, device.name);
+	}
+
+	// --- Plugins ----------------------------------------------------------------
+
+	/** Tries a plugin's settings on its server and connects it. Throws a message for the user when that fails. */
+	async connectPlugin(id: string, values: PluginSettings) {
+		await this.plugins.connect(id, values);
+		const plugin = this.plugins.describe().find((p) => p.id === id);
+		if (plugin) toast(`${plugin.name} is connected`, plugin.account ?? undefined);
+	}
+
+	async disconnectPlugin(id: string) {
+		await this.plugins.disconnect(id);
+	}
+
+	async refreshPlugin(id: string) {
+		await this.plugins.refresh(id);
 	}
 
 	// --- State for the UI -------------------------------------------------------
@@ -364,7 +418,7 @@ export class App {
 	private describeAlbums(): Album[] {
 		const wanted = new Set(this.settings.get().wantedAlbums);
 		const albums = new Map<string, Album>();
-		for (const track of this.music.all()) {
+		for (const track of this.library().tracks) {
 			const album = albums.get(track.albumId) ?? {
 				id: track.albumId,
 				title: track.album,
@@ -389,9 +443,8 @@ export class App {
 
 	private describeBooks(): Book[] {
 		const wanted = new Set(this.settings.get().wantedBooks);
-		return this.books
-			.all()
-			.map((book) => {
+		return this.library()
+			.books.map((book) => {
 				const track = this.presence.byKey.get(book.key);
 				return {
 					id: book.id,
@@ -421,6 +474,7 @@ export class App {
 			albums: this.describeAlbums(),
 			books: this.describeBooks(),
 			shows: this.podcasts.describe(new Set(this.presence.byKey.keys())),
+			plugins: this.plugins.describe(),
 			plan: this.busy ? getState().plan : this.planSync(),
 		});
 	}

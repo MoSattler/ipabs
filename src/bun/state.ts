@@ -14,6 +14,7 @@ let state: AppState = {
 	albums: [],
 	books: [],
 	shows: [],
+	plugins: [],
 	plan: null,
 	sync: null,
 	tools: { ffmpeg: false, helper: false },

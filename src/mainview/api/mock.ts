@@ -110,6 +110,7 @@ const state: AppState = {
 		{ id: "b4", title: "Erebus: The Story of a Ship", author: "Michael Palin", durationMs: 666 * MIN, files: 1, chapters: 30, sizeBytes: 300_000_000, wanted: false, onDevice: false, positionMs: null, finished: false },
 	],
 	shows,
+	plugins: [],
 	plan: noDevice ? null : plan,
 	sync: null,
 	tools: { ffmpeg: true, helper: true },
@@ -160,5 +161,14 @@ export function createMockApi(): Api {
 		refreshDevice: () => done,
 		ejectDevice: () => done,
 		selectDevice: () => done,
+		connectPlugin: async ({ id, values }) =>
+			patch({
+				plugins: state.plugins.map((plugin) =>
+					plugin.id === id ? { ...plugin, state: "connected", values, account: `me on ${values.url ?? "the server"}`, error: null } : plugin,
+				),
+			}),
+		disconnectPlugin: async ({ id }) =>
+			patch({ plugins: state.plugins.map((plugin) => (plugin.id === id ? { ...plugin, state: "off", account: null, values: {} } : plugin)) }),
+		refreshPlugin: () => done,
 	};
 }

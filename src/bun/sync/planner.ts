@@ -16,9 +16,11 @@ import type { DeviceRecord } from "../ipod/device-file";
 import type { HelperTrack } from "../ipod/helper";
 import type { LibraryBook } from "../library/audiobooks";
 import type { LibraryTrack } from "../library/music";
+import type { Listening } from "../plugins/source";
 import type { StoredEpisode, StoredShow } from "../podcasts/store";
 import { type Caps, type Decision, decide, estimateBytes } from "./formats";
 
+/** What the sources have: everything that can go on the iPod. */
 export type Library = {
 	tracks: LibraryTrack[];
 	books: LibraryBook[];
@@ -197,16 +199,16 @@ export function planSync(library: Library, wants: Wants, presence: Presence, cap
 	};
 }
 
-/** Positions and plays the iPod knows about, to show in the app and keep for episodes. */
+/** Where the iPod says episodes were left, when that's news to their source. */
 export function readBack(presence: Presence, library: Library) {
-	const episodes: { id: string; played: boolean; positionMs: number }[] = [];
+	const episodes: { show: StoredShow; episode: StoredEpisode; listening: Listening }[] = [];
 	for (const show of library.shows) {
 		for (const episode of show.episodes) {
 			const track = presence.byKey.get(`episode:${episode.id}`);
 			if (!track) continue;
 			const played = episode.played || isPlayedOnDevice(track);
 			if (played !== episode.played || track.bookmarkMs !== episode.positionMs) {
-				episodes.push({ id: episode.id, played, positionMs: track.bookmarkMs });
+				episodes.push({ show, episode, listening: { played, positionMs: track.bookmarkMs } });
 			}
 		}
 	}

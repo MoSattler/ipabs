@@ -39,6 +39,7 @@ describe("feeds", () => {
 describe("which episodes go on the iPod", () => {
 	const show = (over: Partial<StoredShow>): StoredShow => ({
 		id: "s",
+		source: "feeds",
 		feedUrl: "",
 		title: "",
 		author: "",

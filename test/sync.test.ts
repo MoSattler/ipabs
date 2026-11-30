@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { readDeviceRecord } from "../src/bun/ipod/device-file";
 import { IpodHelper } from "../src/bun/ipod/helper";
 import { AudiobookLibrary } from "../src/bun/library/audiobooks";
-import { MusicLibrary } from "../src/bun/library/music";
+import { type LibraryTrack, MusicLibrary } from "../src/bun/library/music";
+import type { Source } from "../src/bun/plugins/source";
 import { PodcastStore, wantedEpisodeIds } from "../src/bun/podcasts/store";
 import { Converter } from "../src/bun/sync/convert";
 import { capsFor } from "../src/bun/sync/formats";
@@ -37,7 +38,13 @@ describe.skipIf(!ready)("sync to a stand-in iPod", () => {
 	let converter: Converter;
 	const wanted = { albums: new Set<string>(), books: new Set<string>() };
 	const wants = (): Wants => ({ ...wanted, episodes: wantedEpisodeIds });
-	const library = (): Library => ({ tracks: music.all(), books: books.all(), shows: podcasts.all() });
+	/** Sources a test adds, as a connected plugin would be. */
+	const plugins: Source[] = [];
+	const sources = (): Source[] => [music, books, podcasts, ...plugins];
+	const library = (): Library => {
+		const catalogs = sources().map((source) => source.catalog());
+		return { tracks: catalogs.flatMap((c) => c.tracks), books: catalogs.flatMap((c) => c.books), shows: catalogs.flatMap((c) => c.shows) };
+	};
 
 	beforeAll(async () => {
 		root = mkdtempSync(join(tmpdir(), "ipabs-test-"));
@@ -58,12 +65,12 @@ describe.skipIf(!ready)("sync to a stand-in iPod", () => {
 		await tone(join(book, "02.mp3"), 4, { ...bookTags, title: "Part 2" }, ["-c:a", "libmp3lame", "-b:a", "64k"]);
 
 		const data = join(root, "data");
-		music = new MusicLibrary(join(data, "music.json"));
-		books = new AudiobookLibrary(join(data, "books.json"));
+		music = new MusicLibrary(join(data, "music.json"), () => [join(root, "music")]);
+		books = new AudiobookLibrary(join(data, "books.json"), () => [join(root, "books")]);
 		podcasts = new PodcastStore(join(data, "podcasts.json"), join(data, "episodes"));
 		converter = new Converter(ffmpeg!, findProgram("ffprobe"), join(data, "converted"), process.platform === "darwin");
-		await music.scan([join(root, "music")]);
-		await books.scan([join(root, "books")]);
+		await music.refresh();
+		await books.refresh();
 	}, 60_000);
 
 	afterAll(() => {
@@ -79,7 +86,7 @@ describe.skipIf(!ready)("sync to a stand-in iPod", () => {
 		const outcome = await runSync(plan, {
 			helper,
 			converter,
-			podcasts,
+			sourceOf: (id) => sources().find((source) => source.id === id),
 			artDir: join(root, "data", "art"),
 			planPath: join(root, "data", "plan.json"),
 			mountpoint: ipod,
@@ -141,5 +148,57 @@ describe.skipIf(!ready)("sync to a stand-in iPod", () => {
 		const { plan, list } = await sync();
 		expect(plan.removes).toHaveLength(0);
 		expect(list.tracks.some((track) => track.title === "Other")).toBe(true);
+	}, 60_000);
+
+	test("a plugin's track is fetched through its source", async () => {
+		const file = join(root, "server-download.mp3");
+		await tone(file, 2, { title: "Tags in the file" }, ["-c:a", "libmp3lame", "-b:a", "128k"]);
+		const track: LibraryTrack = {
+			codec: "mpeg 1 layer 3",
+			container: "mpeg",
+			sampleRate: 44100,
+			bitsPerSample: null,
+			channels: 1,
+			bitrate: 128,
+			durationMs: 2000,
+			lossless: false,
+			key: "track:server:1",
+			source: "server",
+			path: "server://songs/1",
+			size: 32_000,
+			mtimeMs: 0,
+			title: "From the Server",
+			artist: "Server Artist",
+			album: "Server Album",
+			albumArtist: "Server Artist",
+			albumId: "album:server:1",
+			genre: null,
+			composer: null,
+			trackNumber: 1,
+			trackCount: 1,
+			discNumber: 1,
+			discCount: 1,
+			year: null,
+			compilation: false,
+		};
+		const fetched: string[] = [];
+		plugins.push({
+			id: "server",
+			catalog: () => ({ tracks: [track], books: [], shows: [] }),
+			refresh: async () => {},
+			files: async (item) => {
+				if (item.kind === "music") fetched.push(item.track.path);
+				return [file];
+			},
+			artwork: async () => null,
+		});
+		wanted.albums.add(track.albumId);
+
+		const { plan, outcome, list } = await sync();
+		expect(plan.adds.map((add) => add.key)).toEqual(["track:server:1"]);
+		expect(outcome.failed).toBe(0);
+		expect(fetched).toEqual(["server://songs/1"]);
+		expect(list.tracks.find((t) => t.title === "From the Server")?.artist).toBe("Server Artist");
+		expect(Object.values(readDeviceRecord(ipod).items).map((item) => item.key)).toContain("track:server:1");
 	}, 60_000);
 });

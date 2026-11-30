@@ -1,8 +1,11 @@
 import { statSync } from "node:fs";
-import { basename, extname } from "node:path";
+import { basename, dirname, extname } from "node:path";
 import { parseFile } from "music-metadata";
 import { normalize, pathKey, shortHash } from "../ids";
 import { readJson, writeJson } from "../json-file";
+import { MUSIC_FOLDERS, type Source, type SourceItem } from "../plugins/source";
+import { findArtwork } from "../sync/artwork";
+import type { Library } from "../sync/planner";
 import { allAudioFiles } from "./files";
 
 /** What a music file says about itself. */
@@ -20,8 +23,12 @@ export type AudioInfo = {
 
 export type LibraryTrack = AudioInfo & {
 	key: string;
+	/** The id of the source it comes from. */
+	source: string;
+	/** Where the source keeps it: a file's path for a folder, an address or id for a server. */
 	path: string;
 	size: number;
+	/** When it last changed, so a converted copy is made again after a change. */
 	mtimeMs: number;
 	title: string;
 	artist: string;
@@ -66,6 +73,7 @@ async function readTrack(path: string, size: number, mtimeMs: number): Promise<L
 	return {
 		...info,
 		key: `track:${shortHash(pathKey(path))}`,
+		source: MUSIC_FOLDERS,
 		path,
 		size,
 		mtimeMs,
@@ -89,23 +97,43 @@ export const albumId = (albumArtist: string, album: string) =>
 	`album:${shortHash(`${normalize(albumArtist)}\u0000${normalize(album)}`)}`;
 
 /**
- * The tracks in the music folders. Tags are read once per file and kept in a
- * cache, keyed by path, size and modification time.
+ * The tracks in the music folders: a built-in source. Tags are read once per
+ * file and kept in a cache, keyed by path, size and modification time.
  */
-export class MusicLibrary {
+export class MusicLibrary implements Source {
+	readonly id = MUSIC_FOLDERS;
 	private tracks = new Map<string, LibraryTrack>();
 
-	constructor(private readonly cachePath: string) {
-		for (const track of readJson<LibraryTrack[]>(cachePath, [])) this.tracks.set(pathKey(track.path), track);
+	constructor(
+		private readonly cachePath: string,
+		/** The folders to scan, from the settings. */
+		private readonly folders: () => string[],
+	) {
+		// Entries from before tracks named their source are read again.
+		for (const track of readJson<LibraryTrack[]>(cachePath, [])) if (track.source) this.tracks.set(pathKey(track.path), track);
 	}
 
 	all(): LibraryTrack[] {
 		return [...this.tracks.values()];
 	}
 
-	byKey(key: string): LibraryTrack | undefined {
-		for (const track of this.tracks.values()) if (track.key === key) return track;
-		return undefined;
+	catalog(): Library {
+		return { tracks: this.all(), books: [], shows: [] };
+	}
+
+	async refresh() {
+		await this.scan(this.folders());
+	}
+
+	async files(item: SourceItem): Promise<string[]> {
+		if (item.kind !== "music") throw new Error("Music folders only hold music.");
+		return [item.track.path];
+	}
+
+	artwork(item: SourceItem, artDir: string): Promise<string | null> {
+		if (item.kind !== "music") return Promise.resolve(null);
+		const { track } = item;
+		return findArtwork([track.path], dirname(track.path), artDir, track.albumId.replace(":", "-"));
 	}
 
 	async scan(folders: string[]): Promise<{ tracks: LibraryTrack[]; unreadable: number }> {

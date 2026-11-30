@@ -58,7 +58,7 @@ export function Sidebar() {
 
 			<div className="side-group">
 				<p className="side-label">Sources</p>
-				<Item page="sources" icon="sliders" label="Folders & feeds" />
+				<Item page="sources" icon="sliders" label="Manage sources" />
 			</div>
 
 			<div className="side-foot">

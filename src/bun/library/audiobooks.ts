@@ -1,8 +1,11 @@
 import { statSync } from "node:fs";
-import { basename, extname } from "node:path";
+import { basename, dirname, extname } from "node:path";
 import { parseFile } from "music-metadata";
 import { pathKey, shortHash } from "../ids";
 import { readJson, writeJson } from "../json-file";
+import { AUDIOBOOK_FOLDERS, type Source, type SourceItem } from "../plugins/source";
+import { findArtwork } from "../sync/artwork";
+import type { Library } from "../sync/planner";
 import { audioFilesIn, isAudioFile, subfoldersOf } from "./files";
 import { type AudioInfo, readAudio } from "./music";
 
@@ -11,8 +14,11 @@ export type Chapter = { startMs: number; title: string };
 export type LibraryBook = {
 	id: string;
 	key: string;
-	/** The book's file, or its folder when it's made of several files. */
+	/** The id of the source it comes from. */
+	source: string;
+	/** Where the source keeps it: the book's file or folder, or an address or id on a server. */
 	path: string;
+	/** Its audio files, in order, as the source names them. More than one are merged into one .m4b. */
 	files: string[];
 	title: string;
 	author: string;
@@ -28,24 +34,45 @@ export type LibraryBook = {
 };
 
 /**
- * The books in the audiobook folders. A book is either an audio file directly
- * in an audiobook folder, or a folder with audio files in it: those are merged
- * into one file, in name order, when the book goes on the iPod.
+ * The books in the audiobook folders: a built-in source. A book is either an
+ * audio file directly in an audiobook folder, or a folder with audio files in
+ * it: those are merged into one file, in name order, when the book goes on the
+ * iPod.
  */
-export class AudiobookLibrary {
+export class AudiobookLibrary implements Source {
+	readonly id = AUDIOBOOK_FOLDERS;
 	private books = new Map<string, LibraryBook>();
 
-	constructor(private readonly cachePath: string) {
-		for (const book of readJson<LibraryBook[]>(cachePath, [])) this.books.set(book.id, book);
+	constructor(
+		private readonly cachePath: string,
+		/** The folders to scan, from the settings. */
+		private readonly folders: () => string[],
+	) {
+		// Entries from before books named their source are read again.
+		for (const book of readJson<LibraryBook[]>(cachePath, [])) if (book.source) this.books.set(book.id, book);
 	}
 
 	all(): LibraryBook[] {
 		return [...this.books.values()];
 	}
 
-	byKey(key: string): LibraryBook | undefined {
-		for (const book of this.books.values()) if (book.key === key) return book;
-		return undefined;
+	catalog(): Library {
+		return { tracks: [], books: this.all(), shows: [] };
+	}
+
+	async refresh() {
+		await this.scan(this.folders());
+	}
+
+	async files(item: SourceItem): Promise<string[]> {
+		if (item.kind !== "audiobook") throw new Error("Audiobook folders only hold audiobooks.");
+		return item.book.files;
+	}
+
+	artwork(item: SourceItem, artDir: string): Promise<string | null> {
+		if (item.kind !== "audiobook") return Promise.resolve(null);
+		const { book } = item;
+		return findArtwork(book.files, dirname(book.files[0]), artDir, `book-${book.id}`);
 	}
 
 	async scan(folders: string[]): Promise<LibraryBook[]> {
@@ -105,6 +132,7 @@ async function readBook(id: string, path: string, files: string[], size: number,
 	return {
 		id,
 		key: `book:${id}`,
+		source: AUDIOBOOK_FOLDERS,
 		path,
 		files,
 		title: (single ? first.common.album || first.common.title : first.common.album)?.trim() || fallbackTitle,

@@ -41,6 +41,14 @@ const PATHS = {
 			<circle cx="6" cy="18" r="1.5" />
 		</>
 	),
+	plug: (
+		<>
+			<path d="M12 22v-5" />
+			<path d="M9 8V2" />
+			<path d="M15 8V2" />
+			<path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z" />
+		</>
+	),
 	sliders: (
 		<>
 			<path d="M4 7h10M18 7h2M4 17h4M12 17h8" />

@@ -76,8 +76,8 @@ const rpc = BrowserView.defineRPC<AppRPC>({
 			unfollowShow: ({ id }) => app.unfollow(id),
 			refreshShows: () => app.refreshShows(),
 			setShowRule: ({ id, ...change }) => app.setShowRule(id, change),
-			setEpisodePicked: ({ id, picked }) => app.setEpisode(id, { picked }),
-			setEpisodePlayed: ({ id, played }) => app.setEpisode(id, { played }),
+			setEpisodePicked: ({ id, picked }) => app.pickEpisode(id, picked),
+			setEpisodePlayed: ({ id, played }) => app.markEpisode(id, played),
 			importOpml: async () => {
 				const file = await pick(true, "opml,xml");
 				if (file) await app.importOpml(file);
@@ -87,6 +87,9 @@ const rpc = BrowserView.defineRPC<AppRPC>({
 			refreshDevice: () => app.refreshDevice(),
 			ejectDevice: () => app.ejectDevice(),
 			selectDevice: ({ mountpoint }) => app.selectDevice(mountpoint),
+			connectPlugin: ({ id, values }) => app.connectPlugin(id, values),
+			disconnectPlugin: ({ id }) => app.disconnectPlugin(id),
+			refreshPlugin: ({ id }) => app.refreshPlugin(id),
 		},
 		messages: {},
 	},

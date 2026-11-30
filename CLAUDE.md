@@ -20,6 +20,13 @@ Stack: Electrobun 2 (Bun main process + system webview), React 19, Vite 7, plain
 - `src/mainview/` is UI only and reaches the main process through `api/` (`rpc.ts` in the app, `mock.ts` in a browser). `src/shared/rpc.ts` is the contract: a new request needs its type there, a handler in `index.ts` and a mock.
 - The main process owns `AppState` (`state.ts`) and pushes patches; `App.publish()` recomputes what the UI shows.
 
+## Plugins (`src/bun/plugins/`)
+
+- Everything music, audiobooks and podcasts come from is a `Source` (`source.ts`): the built-in music folders (`MusicLibrary`), audiobook folders (`AudiobookLibrary`) and podcast feeds (`PodcastStore`), and each connected plugin. A source lists what it has (`catalog()`) and delivers local files and covers; the core does the rest.
+- Library items name their source in `source`. The syncer asks that source for the files (`files()`), so a server's item is downloaded just before it's converted or copied.
+- A plugin is a `PluginDefinition`: its settings fields, `check()` (tries them on the server, returns who they sign in as) and `create()` (the source, which must list what it had last time without waiting on the server). Plugins are listed in `plugins/index.ts`.
+- `PluginHost` (`host.ts`) keeps settings in `plugins.json` and secret fields in the system keychain (`Bun.secrets`, service `com.mosattler.ipabs`), brings connected plugins back at start, and merges every catalog into one library. Disconnecting deletes the plugin's settings and downloads, never what it put on an iPod.
+
 ## Sync rules (`src/bun/sync/planner.ts`)
 
 - What the app put on an iPod is recorded on the iPod itself, in `.ipabs/device.json` (dbid → library key). Only those tracks are ever removed, and only when their library item is still there and was unpicked. A vanished item (unplugged drive, removed folder) leaves its track alone.
