@@ -97,6 +97,6 @@ Windows, iPhone/iPod touch, video, photos, firmware restore, Spotify/Apple Music
 | Plugin format | **Decided:** TypeScript modules that ship with the app, each a `Source` (`src/bun/plugins/`), with secrets in the system keychain. Third-party plugins aren't loaded for now; if they come, they'd need their own process and a trust model |
 | Podcast directory | Apple's search API for now (no key, what PodCenter uses). Podcast Index (open, needs a free API key) is the alternative |
 | Audiobook merging | Merge locally with ffmpeg (works for any account), or use Audiobookshelf's M4B tool (admin only, and it permanently replaces the files on the server) |
-| Conflict rule for positions | Proposal: the most recent change wins (iPod "last played" time vs the server's update time), and a position never moves backwards without asking |
+| Conflict rule for positions | **Decided:** the iPod keeps the place where it and the server last agreed, so a change on one side goes to the other. When both changed, the one further along wins: a place never moves backwards on its own. (Timestamps can't decide it: the iPod only stamps a track when it's played to the end.) |
 | Nano 6th and 7th generation | Supported only if an open `hashAB` implementation exists |
 | Name | "ipabs" is a placeholder |

@@ -31,6 +31,7 @@ Stack: Electrobun 2 (Bun main process + system webview), React 19, Vite 7, plain
 
 - What the app put on an iPod is recorded on the iPod itself, in `.ipabs/device.json` (dbid → library key). Only those tracks are ever removed, and only when their library item is still there and was unpicked. A vanished item (unplugged drive, removed folder) leaves its track alone.
 - Tracks another app put on the iPod are matched by tags (music), title (audiobooks) or enclosure URL (podcasts), so they aren't copied twice and are never removed.
+- A book's place is kept in step with a source that tracks it (`sync/listening.ts`). The spot where the iPod and the source last agreed is kept in `.ipabs/device.json` (`listening`, by dbid). The iPod's change goes to the source whenever the iPod is read; the source's change goes to the iPod at the next sync. When both changed, the one further along wins. A source's places from before it last answered aren't trusted.
 - `sync/formats.ts` decides copy or convert per iPod model (PodCenter's table). Conversion uses ffmpeg's `ipod` muxer, constant-bitrate AAC (`aac_at` on macOS, `aac -aac_pns 0` elsewhere) and 16-bit ALAC.
 - The database is never written for a model libgpod can't identify, or without what its signature needs (`write_blocker` in the helper).
 

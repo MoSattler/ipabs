@@ -2,10 +2,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Album, Book, Device, KeepRule, SearchResult, SyncPlan } from "../shared/model";
 import { naturalCompare } from "./ids";
-import { type DeviceRecord, readDeviceRecord } from "./ipod/device-file";
+import { type DeviceRecord, readDeviceRecord, writeDeviceRecord } from "./ipod/device-file";
 import { eject, filesystemType, findIpods } from "./ipod/devices";
 import { type HelperInfo, type HelperList, IpodHelper } from "./ipod/helper";
-import { AudiobookLibrary } from "./library/audiobooks";
+import { AudiobookLibrary, type LibraryBook } from "./library/audiobooks";
 import { MusicLibrary } from "./library/music";
 import { PLUGINS } from "./plugins";
 import { PluginHost } from "./plugins/host";
@@ -17,6 +17,7 @@ import { SettingsFile } from "./settings";
 import { getState, patchState, toast } from "./state";
 import { Converter } from "./sync/convert";
 import { capsFor } from "./sync/formats";
+import { bookListening, deviceSpot, type Spot } from "./sync/listening";
 import { describePlan, type Library, locate, type Presence, planSync, readBack, type Wants } from "./sync/planner";
 import { runSync } from "./sync/syncer";
 
@@ -38,7 +39,7 @@ type LoadedDevice = {
 	fsType: string | null;
 };
 
-const EMPTY_PRESENCE: Presence = { byKey: new Map(), managed: new Map() };
+const EMPTY_PRESENCE: Presence = { byKey: new Map(), managed: new Map(), agreed: new Map() };
 const POLL_MS = 2000;
 /** Plugins' passwords and tokens are kept in the system keychain under this name. */
 const KEYCHAIN_SERVICE = "com.mosattler.ipabs";
@@ -59,6 +60,10 @@ export class App {
 	private presence: Presence = EMPTY_PRESENCE;
 	private busy = false;
 	private mountsSeen = "";
+	/** Books whose place is being sent to their source now, by key. */
+	private readonly sendingPlace = new Set<string>();
+	/** Books whose place couldn't be sent, so the user is told once, by key. */
+	private readonly placeFailed = new Set<string>();
 
 	constructor(
 		private readonly paths: AppPaths,
@@ -283,6 +288,41 @@ export class App {
 		for (const { show, episode, listening } of readBack(this.presence, library).episodes) {
 			void this.saveListening(show, episode, listening);
 		}
+		const { toSources, agreed } = bookListening(library.books, this.presence);
+		if (agreed.length) this.rememberAgreed(agreed);
+		for (const change of toSources) void this.sendPlace(change);
+	}
+
+	/** Remembers on the iPod where it and books' sources agree, so the next change on either side is told apart. */
+	private rememberAgreed(spots: { dbid: string; spot: Spot }[]) {
+		const device = this.device;
+		if (!device || this.busy) return;
+		const listening = (device.record.listening ??= {});
+		for (const { dbid, spot } of spots) listening[dbid] = spot;
+		this.presence = { ...this.presence, agreed: new Map(Object.entries(listening)) };
+		try {
+			writeDeviceRecord(device.mountpoint, device.record);
+		} catch {
+			// A read-only iPod (Mac-formatted, on Linux): it's worked out again next time.
+		}
+	}
+
+	/** Sends the iPod's place in a book to the book's source. */
+	private async sendPlace({ book, dbid, spot }: { book: LibraryBook; dbid: string; spot: Spot }) {
+		const source = this.plugins.sourceOf(book.source);
+		if (!source?.saveListening || this.sendingPlace.has(book.key)) return;
+		this.sendingPlace.add(book.key);
+		try {
+			await source.saveListening({ kind: "audiobook", book }, { played: spot.finished, positionMs: spot.positionMs });
+			this.placeFailed.delete(book.key);
+			this.rememberAgreed([{ dbid, spot }]);
+		} catch (error) {
+			if (!this.placeFailed.has(book.key)) toast(`Couldn't send your place in ${book.title}`, (error as Error).message);
+			this.placeFailed.add(book.key);
+		} finally {
+			this.sendingPlace.delete(book.key);
+		}
+		this.publish();
 	}
 
 	async ejectDevice() {
@@ -450,6 +490,7 @@ export class App {
 		return this.library()
 			.books.map((book) => {
 				const track = this.presence.byKey.get(book.key);
+				const spot = track ? deviceSpot(track) : book.listening;
 				return {
 					id: book.id,
 					title: book.title,
@@ -460,8 +501,9 @@ export class App {
 					sizeBytes: book.sizeBytes,
 					wanted: wanted.has(book.id),
 					onDevice: !!track,
-					positionMs: track ? track.bookmarkMs : null,
-					finished: track ? track.playCount > 0 && track.bookmarkMs === 0 : false,
+					positionMs: spot && !spot.finished ? spot.positionMs : null,
+					finished: !!spot?.finished || !!book.listening?.finished,
+					source: this.plugins.nameOf(book.source),
 				};
 			})
 			.sort((a, b) => naturalCompare(a.author, b.author) || naturalCompare(a.title, b.title));
