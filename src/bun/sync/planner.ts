@@ -19,6 +19,7 @@ import type { LibraryTrack } from "../library/music";
 import type { StoredEpisode, StoredShow } from "../podcasts/store";
 import { type Caps, type Decision, decide, estimateBytes } from "./formats";
 import { deviceUpdates, type Spot } from "./listening";
+import { type Incoming, type Room, shortfall } from "./space";
 
 /** A playlist from a source, such as Navidrome. Its tracks are named by their library keys. */
 export type LibraryPlaylist = { id: string; key: string; source: string; name: string; trackKeys: string[] };
@@ -289,8 +290,15 @@ const clock = (ms: number) => {
 const TRANSFORM_TEXT = (decision: Decision) =>
 	decision.action === "convert" ? (decision.codec === "alac" ? "to Apple Lossless" : "to AAC") : "";
 
+/** An item's file as far as room goes, before it's ready: every album, book and episode is taken to have a cover. */
+function incoming(add: AddItem): Incoming {
+	if (add.kind === "music") return { bytes: add.bytes, album: add.track.album, cover: add.track.albumId };
+	if (add.kind === "audiobook") return { bytes: add.bytes, album: add.book.title, cover: add.book.id };
+	return { bytes: add.bytes, album: add.show.title, cover: add.episode.id };
+}
+
 /** The plan as the review screen shows it: music grouped by album. */
-export function describePlan(plan: Plan, freeBytes: number): SyncPlan {
+export function describePlan(plan: Plan, room: Room): SyncPlan {
 	const adds: PlanAdd[] = [];
 	const albums = new Map<string, { items: Extract<AddItem, { kind: "music" }>[] }>();
 	for (const add of plan.adds) {
@@ -378,6 +386,6 @@ export function describePlan(plan: Plan, freeBytes: number): SyncPlan {
 		skipped: plan.skipped,
 		addBytes: plan.addBytes,
 		removeBytes: plan.removeBytes,
-		tooBig: plan.addBytes > freeBytes + plan.removeBytes - 50_000_000,
+		shortBy: shortfall(room, plan.adds.map(incoming), plan.removes.map((remove) => remove.track.size)),
 	};
 }

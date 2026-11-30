@@ -280,7 +280,6 @@ describe.skipIf(!ready)("a Navidrome playlist on a stand-in iPod", () => {
 		const library = nd.catalog();
 		const presence = locate(list.tracks, record, library, list.playlists);
 		const plan = planSync(library, { albums: new Set(), books: new Set(), episodes: () => new Set(), playlists: wantedPlaylists }, presence, capsFor("Video (1st Gen.)"));
-		const info = await helper.info(ipod);
 		const outcome = await runSync(plan, {
 			helper,
 			converter,
@@ -288,7 +287,6 @@ describe.skipIf(!ready)("a Navidrome playlist on a stand-in iPod", () => {
 			artDir: join(root, "art"),
 			planPath: join(root, "plan.json"),
 			mountpoint: ipod,
-			freeBytes: info.freeBytes ?? 0,
 			record,
 			onProgress: () => {},
 		});

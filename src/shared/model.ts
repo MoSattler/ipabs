@@ -140,8 +140,11 @@ export type SyncPlan = {
 	skipped: string[];
 	addBytes: number;
 	removeBytes: number;
-	/** True when what's added doesn't fit, even after the removals. */
-	tooBig: boolean;
+	/**
+	 * How much more room the sync needs than the iPod has, even after the
+	 * removals, counting what saving the database adds (sync/space.ts): 0 when it fits.
+	 */
+	shortBy: number;
 };
 
 export type SyncProgress = {

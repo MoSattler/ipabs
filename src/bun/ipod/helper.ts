@@ -16,8 +16,16 @@ export type HelperInfo = {
 	supportsPodcasts: boolean;
 	supportsVideo: boolean;
 	writeBlocker: string | null;
+	/** What one cover takes on this model; 0 without cover art. */
+	coverBytes: number;
+	/** Whether an album's tracks share one cover, or each keeps a copy. */
+	sharedCovers: boolean;
+	/** The database files, which a save writes anew beside the old ones. */
+	databaseBytes: number;
 	totalBytes?: number;
 	freeBytes?: number;
+	/** The disk's block size: every file takes whole blocks. */
+	blockBytes?: number;
 };
 
 export type HelperTrack = {
@@ -113,6 +121,8 @@ export type ApplyPlan = {
 	playlists?: PlaylistSpec[];
 	/** Names of playlists the app made that it doesn't keep any more. */
 	removePlaylists?: string[];
+	/** Room to keep free for saving the database: copying stops before it would take it. */
+	reserveBytes?: number;
 };
 
 export type ApplyResult = {
@@ -123,6 +133,7 @@ export type ApplyResult = {
 	/** The playlists that were set, and those removed, by name. */
 	playlists?: string[];
 	removedPlaylists?: string[];
+	/** The iPod ran out of room: what's in `added` is on it, and the rest isn't. */
 	full?: boolean;
 	error?: string;
 };

@@ -473,7 +473,7 @@ export class App {
 	planSync(): SyncPlan | null {
 		if (!this.device) return null;
 		const plan = planSync(this.library(), this.wants(), this.presence, capsFor(this.device.info.generation));
-		return describePlan(plan, this.device.info.freeBytes ?? 0);
+		return describePlan(plan, this.device.info);
 	}
 
 	async runSync() {
@@ -494,7 +494,6 @@ export class App {
 				artDir: this.artDir,
 				planPath: join(this.paths.cacheDir, "sync-plan.json"),
 				mountpoint: device.mountpoint,
-				freeBytes: device.info.freeBytes ?? 0,
 				record: device.record,
 				onProgress: (progress) => patchState({ sync: { ...progress, summary: [] } }),
 			});

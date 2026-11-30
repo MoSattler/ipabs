@@ -78,21 +78,19 @@ describe.skipIf(!ready)("sync to a stand-in iPod", () => {
 		if (root) rmSync(root, { recursive: true, force: true });
 	});
 
-	const sync = async () => {
+	const sync = async (ipodHelper = helper) => {
 		const list = await helper.list(ipod);
 		const record = readDeviceRecord(ipod);
 		const presence = locate(list.tracks, record, library());
 		const plan = planSync(library(), wants(), presence, capsFor("Video (1st Gen.)"));
-		const info = await helper.info(ipod);
 		const phases: string[] = [];
 		const outcome = await runSync(plan, {
-			helper,
+			helper: ipodHelper,
 			converter,
 			sourceOf: (id) => sources().find((source) => source.id === id),
 			artDir: join(root, "data", "art"),
 			planPath: join(root, "data", "plan.json"),
 			mountpoint: ipod,
-			freeBytes: info.freeBytes ?? 0,
 			record,
 			onProgress: (progress) => phases.push(progress.phase),
 		});
@@ -105,9 +103,18 @@ describe.skipIf(!ready)("sync to a stand-in iPod", () => {
 		expect(books.all()[0].files).toHaveLength(2);
 	});
 
-	test("adds picked music and books, converting FLAC and merging the book", async () => {
+	test("a sync that doesn't fit stops before anything is copied", async () => {
 		wanted.albums.add(music.all()[0].albumId);
 		wanted.books.add(books.all()[0].id);
+		// Room for the files, but not for saving the database with them.
+		const nearlyFull = Object.assign(Object.create(helper), {
+			info: async (mountpoint: string) => ({ ...(await helper.info(mountpoint)), freeBytes: 1_000_000 }),
+		}) as IpodHelper;
+		await expect(sync(nearlyFull)).rejects.toThrow(/doesn't fit on the iPod. Unpick at least \d+ MB/);
+		expect((await helper.list(ipod)).tracks).toHaveLength(0);
+	}, 120_000);
+
+	test("adds picked music and books, converting FLAC and merging the book", async () => {
 		const { plan, outcome, phases, list } = await sync();
 		expect(plan.adds).toHaveLength(3);
 		expect(outcome.failed).toBe(0);

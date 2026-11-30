@@ -41,6 +41,7 @@ Stack: Electrobun 2 (Bun main process + system webview), React 19, Vite 7, plain
 - `sync/formats.ts` decides copy or convert per iPod model (PodCenter's table). Conversion uses ffmpeg's `ipod` muxer, constant-bitrate AAC (`aac_at` on macOS, `aac -aac_pns 0` elsewhere) and 16-bit ALAC.
 - The database is never written for a model libgpod can't identify, or without what its signature needs (`write_blocker` in the helper).
 - A sync is finished only once everything is on the iPod, not just handed to the OS, which can be minutes ahead of a slow iPod. `apply` fsyncs each file as it's copied, then flushes the whole volume (drive cache included) before and after writing the database; the syncer writes `device.json` and runs `flush`. The UI shows this as "Writing to the iPod".
+- A sync must leave room to save the database, which comes last: libgpod writes the covers then (per model sizes in the helper; an album's tracks share one on newer models), and each database file as a new copy. `sync/space.ts` counts that, plus whole disk blocks per file, for the review screen and again before copying; `apply` stops copying before it would take the room it's told to keep (`reserveBytes`). If the save still fails, `apply` takes out what it copied, sets the cover files back and saves again, so nothing it copied is left on the iPod outside the database.
 
 ## Commits and releases
 
