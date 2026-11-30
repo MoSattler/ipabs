@@ -38,7 +38,7 @@ struct Home: View {
 
 	var body: some View {
 		if case .syncing(let progress) = engine.activity {
-			SyncingView(name: engine.ipod?.info.name ?? "iPod", progress: progress) { open(.settings) }
+			SyncingView(name: engine.ipod?.info.name ?? "iPod", progress: progress, stop: { Task { await engine.stopSync() } }) { open(.settings) }
 		} else if let ipod = engine.ipod {
 			if ipod.isNew { NewIpodView(ipod: ipod, open: open) } else { ReadyView(ipod: ipod, open: open) }
 		} else {
@@ -208,9 +208,9 @@ struct LastSyncCard: View {
 
 	var body: some View {
 		HStack(alignment: .top, spacing: 12) {
-			DoneMark().padding(.top, 2)
+			Group { if last.stopped == true { StoppedMark() } else { DoneMark() } }.padding(.top, 2)
 			VStack(alignment: .leading, spacing: 1) {
-				Text("Synced \(when)").font(.system(size: 14, weight: .semibold))
+				Text("\(last.stopped == true ? "Stopped" : "Synced") \(when)").font(.system(size: 14, weight: .semibold))
 				Text(what).font(.system(size: 12.5)).foregroundStyle(Palette.secondary)
 				if let first = last.failures.first {
 					Text(last.failures.count == 1 ? first : "\(last.failures.count) didn't sync. \(first)")
@@ -340,14 +340,23 @@ struct NewIpodView: View {
 struct SyncingView: View {
 	let name: String
 	let progress: SyncProgress
+	let stop: () -> Void
 	let settings: () -> Void
 
 	var body: some View {
 		VStack(spacing: 0) {
 			HomeHeader(title: name, subtitle: "Syncing · don't unplug", dot: Palette.syncing, settings: settings)
-			Card(inset: 4) {
-				ForEach(Array(progress.steps.enumerated()), id: \.offset) { index, step in
-					row(step, state: state(index))
+			VStack(spacing: 12) {
+				Card(inset: 4) {
+					ForEach(Array(progress.steps.enumerated()), id: \.offset) { index, step in
+						row(step, state: state(index))
+					}
+				}
+				// Writing to the iPod and ejecting it are left to finish.
+				if progress.step != .writing, progress.step != .ejecting {
+					Button(progress.stopping ? "Stopping…" : "Stop syncing", action: stop)
+						.buttonStyle(SecondaryButton(wide: true))
+						.disabled(progress.stopping)
 				}
 			}
 			.padding(14)

@@ -201,6 +201,18 @@ struct DoneMark: View {
 	}
 }
 
+/// A square in a grey circle: a sync the user stopped.
+struct StoppedMark: View {
+	var body: some View {
+		Image(systemName: "stop.fill")
+			.font(.system(size: 8, weight: .bold))
+			.foregroundStyle(Palette.secondary)
+			.frame(width: 22, height: 22)
+			.background(Palette.segments, in: Circle())
+			.accessibilityHidden(true)
+	}
+}
+
 /// Something wrong, in a box.
 struct Notice: View {
 	let message: String
@@ -233,13 +245,14 @@ struct PrimaryButton: ButtonStyle {
 }
 
 struct SecondaryButton: ButtonStyle {
+	@Environment(\.isEnabled) private var isEnabled
 	var wide = false
 	var height: CGFloat = 44
 
 	func makeBody(configuration: Configuration) -> some View {
 		configuration.label
 			.font(.system(size: height < 44 ? 13 : 14, weight: .medium))
-			.foregroundStyle(Palette.ink)
+			.foregroundStyle(isEnabled ? Palette.ink : Palette.muted)
 			.padding(.horizontal, height < 44 ? 10 : 14)
 			.frame(maxWidth: wide ? .infinity : nil, minHeight: height)
 			.background(configuration.isPressed ? Palette.divider : Color.white, in: RoundedRectangle(cornerRadius: height < 44 ? 8 : 10))
