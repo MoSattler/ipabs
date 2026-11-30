@@ -45,3 +45,11 @@ Connect the iPod with disk use turned on (in Finder: select the iPod, tick "Enab
 | `hutch run native` | Build libgpod and the iPod helper |
 | `hutch test` | Tests, including a full sync to a stand-in iPod made by libgpod |
 | `hutch run typecheck` | TypeScript check |
+| `hutch run build` | Stable installer for this OS, in `artifacts/` |
+| `hutch run build:canary` | Canary installer for this OS |
+
+## Releases
+
+Versions come from the commit messages on `main` ([Conventional Commits](https://www.conventionalcommits.org)): `fix:` raises the patch version, `feat:` the minor version, and a breaking change (`feat!:`) also the minor version until 1.0. Other types release nothing.
+
+[release-please](https://github.com/googleapis/release-please) keeps a release PR open with the next version and its changelog. Merging it tags the version, publishes the GitHub release and attaches installers for macOS (Apple Silicon) and Linux x64, with install notes from `.github/release-notes.md`. Run the Release workflow by hand (Actions → Release → Run workflow) for canary installers, kept on the run for 14 days.

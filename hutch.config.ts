@@ -11,6 +11,7 @@ export default {
 		typecheck: "hutch electrobun prepare && hutch pm exec -- tsc",
 		test: ["hutch", "test"],
 		build: "hutch run native && hutch electrobun prepare && hutch pm exec -- vite build && hutch electrobun build --env=stable",
+		"build:canary": "hutch run native && hutch electrobun prepare && hutch pm exec -- vite build && hutch electrobun build --env=canary",
 	},
 	electrobun: {
 		version: "2.0.7",
