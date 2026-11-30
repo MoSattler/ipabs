@@ -12,7 +12,8 @@ import { IpodHelper } from "../src/bun/ipod/helper";
 import { AudiobookLibrary } from "../src/bun/library/audiobooks";
 import { type LibraryTrack, MusicLibrary } from "../src/bun/library/music";
 import type { Source } from "../src/bun/plugins/source";
-import { PodcastStore, wantedEpisodeIds } from "../src/bun/podcasts/store";
+import { defaultRule, wantedEpisodeIds } from "../src/bun/podcasts/rules";
+import { PodcastStore } from "../src/bun/podcasts/store";
 import { Converter } from "../src/bun/sync/convert";
 import { capsFor } from "../src/bun/sync/formats";
 import { type Library, locate, planSync, type Wants } from "../src/bun/sync/planner";
@@ -37,7 +38,7 @@ describe.skipIf(!ready)("sync to a stand-in iPod", () => {
 	let podcasts: PodcastStore;
 	let converter: Converter;
 	const wanted = { albums: new Set<string>(), books: new Set<string>() };
-	const wants = (): Wants => ({ ...wanted, episodes: wantedEpisodeIds });
+	const wants = (): Wants => ({ ...wanted, episodes: (show) => wantedEpisodeIds(show, defaultRule(show), new Set()) });
 	/** Sources a test adds, as a connected plugin would be. */
 	const plugins: Source[] = [];
 	const sources = (): Source[] => [music, books, podcasts, ...plugins];

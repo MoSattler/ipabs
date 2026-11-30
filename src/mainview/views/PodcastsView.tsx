@@ -150,6 +150,7 @@ export function PodcastsView() {
 									<span className="grow">
 										<span className="title">{s.title}</span>
 										<span className="tiny muted">
+											{s.source ? `${s.source} · ` : ""}
 											{s.episodes.filter((e) => e.onDevice).length} on iPod
 											{s.episodes.some((e) => e.wanted && !e.onDevice) ? ` · ${s.episodes.filter((e) => e.wanted && !e.onDevice).length} new` : ""}
 										</span>
@@ -176,10 +177,17 @@ export function PodcastsView() {
 									{show.author}
 									{show.error ? ` · ${show.error}` : ""}
 								</p>
+								{show.source && (
+									<p className="small muted" style={{ margin: "2px 0 0" }}>
+										From {show.source}, with the episodes it has downloaded. Played episodes and where you are in them are kept in step both ways.
+									</p>
+								)}
 							</div>
-							<button type="button" className="btn" onClick={() => api.unfollowShow({ id: show.id })}>
-								Unfollow
-							</button>
+							{!show.source && (
+								<button type="button" className="btn" onClick={() => api.unfollowShow({ id: show.id })}>
+									Unfollow
+								</button>
+							)}
 						</div>
 
 						<div className="row" style={{ gap: "12px 24px", padding: "12px 14px", borderRadius: 10, background: "var(--ground)" }}>

@@ -199,7 +199,7 @@ export async function runSync(plan: Plan, ctx: SyncContext): Promise<SyncOutcome
 		delete listening[dbid];
 	}
 	const updated = new Set(result.updated);
-	for (const update of plan.updates) if (update.agreed && updated.has(update.dbid)) listening[update.dbid] = update.agreed;
+	for (const update of plan.updates) if (updated.has(update.dbid)) listening[update.dbid] = update.agreed;
 	writeDeviceRecord(ctx.mountpoint, ctx.record);
 
 	for (const failure of result.failed) {
@@ -217,7 +217,7 @@ export async function runSync(plan: Plan, ctx: SyncContext): Promise<SyncOutcome
 	].filter(Boolean);
 	summary.push(addedParts.length ? `Added ${addedParts.join(", ")}.` : "Nothing new to add.");
 	if (result.removed.length) summary.push(`Removed ${plural(result.removed.length, "track", "tracks")}.`);
-	const moved = plan.updates.filter((update) => update.bookmarkMs !== undefined && updated.has(update.dbid)).length;
+	const moved = plan.updates.filter((update) => update.kind === "audiobook" && updated.has(update.dbid)).length;
 	const marked = updated.size - moved;
 	if (marked) summary.push(`Updated ${plural(marked, "episode", "episodes")}.`);
 	if (moved) summary.push(`Moved your place in ${plural(moved, "book", "books")} to where the server has you.`);
