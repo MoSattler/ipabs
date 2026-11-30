@@ -99,6 +99,20 @@ extension Settings {
 		}
 	}
 
+	/// The settings in a line, for the log: where each kind comes from and what of it goes on.
+	public var summary: String {
+		let music = musicSource.map { source in
+			source == .navidrome ? "navidrome, \(musicRule.rawValue)\(musicRule == .playlists ? " (\(musicPlaylists.count))" : "")" : source.rawValue
+		} ?? "not set up"
+		let books = audiobookSource.map { source in
+			source == .off ? "off" : "\(source.rawValue), \(source == .audiobookshelf ? bookRule.rawValue : BookRule.unfinished.rawValue)"
+		} ?? "not set up"
+		let podcasts = podcastSource.map { source in
+			source == .off ? "off" : "\(source.rawValue), newest \(podcastNewest == 0 ? "all" : String(podcastNewest))"
+		} ?? "not set up"
+		return "music: \(music); audiobooks: \(books); podcasts: \(podcasts); sync when plugged in: \(syncWhenPluggedIn ? "on" : "off"); eject when done: \(ejectWhenDone ? "on" : "off")"
+	}
+
 	/// Whether the user turned a kind off, as opposed to never setting it up.
 	public func isOff(_ kind: Kind) -> Bool {
 		switch kind {

@@ -8,6 +8,7 @@ struct SettingsScreen: View {
 	let back: () -> Void
 	@State private var atLogin = LoginItem.isOn
 	@State private var loginError: String?
+	@State private var exportError: String?
 
 	var body: some View {
 		VStack(spacing: 0) {
@@ -35,6 +36,35 @@ struct SettingsScreen: View {
 						}))
 					}
 					if let loginError { Text(loginError).font(.system(size: 12.5)).foregroundStyle(Palette.warning).padding(.horizontal, 4) }
+				}
+				VStack(alignment: .leading, spacing: 7) {
+					SectionTitle(text: "About")
+					Card {
+						HStack {
+							Text("Version").font(.system(size: 14, weight: .medium))
+							Spacer(minLength: 8)
+							Text(AppInfo.version).font(.system(size: 13)).monospacedDigit().foregroundStyle(Palette.muted).textSelection(.enabled)
+						}
+						.padding(.horizontal, 14)
+						.frame(minHeight: 48)
+						RowDivider()
+						HStack {
+							Text("Logs").font(.system(size: 14, weight: .medium))
+							Spacer(minLength: 8)
+							Button("Export…") {
+								do {
+									_ = try LogExport.run(engine)
+									exportError = nil
+								} catch {
+									exportError = "Couldn't save the log: \(error.localizedDescription)"
+								}
+							}
+							.buttonStyle(.small)
+						}
+						.padding(.horizontal, 14)
+						.frame(minHeight: 48)
+					}
+					if let exportError { Text(exportError).font(.system(size: 12.5)).foregroundStyle(Palette.warning).padding(.horizontal, 4) }
 				}
 				Button("Quit ipabs") { NSApp.terminate(nil) }.buttonStyle(SecondaryButton(wide: true))
 			}
