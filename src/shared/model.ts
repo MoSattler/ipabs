@@ -40,6 +40,19 @@ export type Album = {
 	wanted: boolean;
 	/** How many of its tracks are on the iPod now. */
 	onDevice: number;
+	/** The plugin it comes from, such as "Navidrome". Null for the music folders. */
+	source: string | null;
+};
+
+/** A playlist from a server. Picked, its tracks go on the iPod and the playlist is kept there. */
+export type Playlist = {
+	id: string;
+	name: string;
+	source: string | null;
+	tracks: number;
+	wanted: boolean;
+	/** How many of its tracks are on the iPod now. */
+	onDevice: number;
 };
 
 export type Book = {
@@ -116,10 +129,14 @@ export type PlanRemove = { dbid: string; kind: Kind; title: string; detail: stri
 
 export type PlanUpdate = { dbid: string; title: string; detail: string };
 
+/** A playlist the sync makes, changes or removes on the iPod. */
+export type PlanPlaylist = { name: string; detail: string };
+
 export type SyncPlan = {
 	adds: PlanAdd[];
 	removes: PlanRemove[];
 	updates: PlanUpdate[];
+	playlists: PlanPlaylist[];
 	/** Things left out, and why. */
 	skipped: string[];
 	addBytes: number;
@@ -177,6 +194,7 @@ export type AppState = {
 	audiobookFolders: string[];
 	scanning: boolean;
 	albums: Album[];
+	playlists: Playlist[];
 	books: Book[];
 	shows: Show[];
 	plugins: PluginInfo[];

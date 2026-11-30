@@ -12,6 +12,8 @@ export type Settings = {
 	showRules: Record<string, ShowRule>;
 	/** Episode ids picked by hand to go on the iPod. */
 	pickedEpisodes: string[];
+	/** Playlist ids picked: their tracks go on the iPod, and the playlist is kept there. */
+	wantedPlaylists: string[];
 	lastSync: number | null;
 };
 
@@ -22,6 +24,7 @@ const DEFAULTS: Settings = {
 	wantedBooks: [],
 	showRules: {},
 	pickedEpisodes: [],
+	wantedPlaylists: [],
 	lastSync: null,
 };
 

@@ -73,7 +73,7 @@ export function ReviewView() {
 		);
 	}
 
-	const changes = plan.adds.length + plan.removes.length + plan.updates.length;
+	const changes = plan.adds.length + plan.removes.length + plan.updates.length + plan.playlists.length;
 	const blocked = device.writeBlocker ?? (plan.tooBig ? "What's picked doesn't fit on the iPod. Unpick something first." : null);
 
 	return (
@@ -152,6 +152,24 @@ export function ReviewView() {
 							</ul>
 						)}
 					</section>
+
+					{plan.playlists.length > 0 && (
+						<section className="card" aria-labelledby="playlists-title" style={{ padding: "16px 16px 10px" }}>
+							<h2 id="playlists-title" style={{ padding: "0 4px 8px" }}>
+								Playlists · {plan.playlists.length}
+							</h2>
+							<ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+								{plan.playlists.map((playlist) => (
+									<li key={playlist.name} style={{ padding: "8px 4px", borderTop: "1px solid var(--line-soft)" }}>
+										<span style={{ fontWeight: 600 }}>{playlist.name}</span>
+										<span className="tiny muted" style={{ display: "block" }}>
+											{playlist.detail}
+										</span>
+									</li>
+								))}
+							</ul>
+						</section>
+					)}
 
 					{plan.updates.length > 0 && (
 						<section className="card" aria-labelledby="update-title" style={{ padding: "16px 16px 10px" }}>

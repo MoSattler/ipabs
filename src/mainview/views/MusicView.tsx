@@ -8,6 +8,7 @@ type Filter = "all" | "picked" | "onDevice" | "notPicked";
 
 export function MusicView() {
 	const albums = useApp((s) => s.albums);
+	const playlists = useApp((s) => s.playlists);
 	const folders = useApp((s) => s.musicFolders);
 	const scanning = useApp((s) => s.scanning);
 	const [filter, setFilter] = useState<Filter>("all");
@@ -27,16 +28,24 @@ export function MusicView() {
 	const picked = albums.filter((album) => album.wanted);
 	const pickedBytes = picked.reduce((sum, album) => sum + album.sizeBytes, 0);
 
-	if (folders.length === 0) {
+	if (folders.length === 0 && albums.length === 0) {
 		return (
 			<div className="page">
 				<div className="card empty">
 					<Icon name="music" size={40} stroke={1.4} />
 					<h2>Add your music folder</h2>
-					<p>Your files stay where they are. Pick the albums that should go on the iPod.</p>
-					<button type="button" className="btn primary" onClick={() => api.addFolder({ kind: "music" })}>
-						<Icon name="plus" stroke={2.2} /> Add a music folder
-					</button>
+					<p>
+						Your files stay where they are. Pick the albums that should go on the iPod. Music on a Navidrome server comes in once you
+						connect it under Manage sources.
+					</p>
+					<div className="row" style={{ justifyContent: "center" }}>
+						<button type="button" className="btn primary" onClick={() => api.addFolder({ kind: "music" })}>
+							<Icon name="plus" stroke={2.2} /> Add a music folder
+						</button>
+						<button type="button" className="btn" onClick={() => go("sources")}>
+							Connect a server
+						</button>
+					</div>
 				</div>
 			</div>
 		);
@@ -64,6 +73,50 @@ export function MusicView() {
 					<input id="album-search" className="input" type="search" placeholder="Album or artist" value={query} onChange={(e) => setQuery(e.target.value)} />
 				</div>
 			</header>
+
+			{playlists.length > 0 && (
+				<section aria-labelledby="playlists-heading" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+					<h2 id="playlists-heading" style={{ fontSize: 15 }}>
+						Playlists
+					</h2>
+					<ul className="list" aria-labelledby="playlists-heading">
+						{playlists.map((playlist) => {
+							const state = !playlist.wanted
+								? { text: "Not on iPod", cls: " off" }
+								: playlist.onDevice === playlist.tracks
+									? { text: "On iPod", cls: "" }
+									: { text: "Next sync", cls: " pending" };
+							return (
+								<li key={playlist.id}>
+									<label className="list-row selectable" style={{ cursor: "pointer" }}>
+										<input
+											type="checkbox"
+											checked={playlist.wanted}
+											onChange={(e) => api.setPlaylistWanted({ id: playlist.id, wanted: e.target.checked })}
+											style={{ width: 18, height: 18, accentColor: "var(--accent)" }}
+										/>
+										<span className="tile" aria-hidden="true" style={{ background: tileColour(playlist.name) }}>
+											{playlist.name}
+										</span>
+										<span className="grow">
+											<span className="title">{playlist.name}</span>
+											<span className="small muted">
+												{plural(playlist.tracks, "track", "tracks")}
+												{playlist.source ? ` · ${playlist.source}` : ""} · its tracks go on the iPod with it
+											</span>
+										</span>
+										<span className={`on-ipod${state.cls}`}>
+											{state.cls === "" && <Icon name="check" size={14} stroke={2.4} />}
+											{state.text}
+										</span>
+									</label>
+								</li>
+							);
+						})}
+					</ul>
+					<h2 style={{ fontSize: 15, marginTop: 8 }}>Albums</h2>
+				</section>
+			)}
 
 			<div className="row" style={{ justifyContent: "space-between" }}>
 				<div className="filters" role="group" aria-label="Filter albums">
@@ -113,6 +166,7 @@ export function MusicView() {
 									<span className="small muted">
 										{album.artist}
 										{album.year ? ` · ${album.year}` : ""}
+										{album.source ? ` · ${album.source}` : ""}
 									</span>
 								</span>
 								<span className="small muted" style={{ flex: "0 1 220px" }}>

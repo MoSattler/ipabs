@@ -9,7 +9,7 @@ What it does today:
 - **Podcasts:** search the Apple Podcasts directory or paste a feed address, or import OPML. Each show keeps its newest unplayed episodes on the iPod (1, 3, 5 or all), plus any you pick. Played episodes can be removed automatically, and plays on the iPod come back to the app.
 - **Review before syncing:** every sync lists what it copies, converts, merges and removes. It only ever removes tracks it added itself, and only once you've unticked them.
 
-Plugins connect servers on the Sources page; their passwords and tokens are kept in the system keychain. **Audiobookshelf** brings audiobooks and podcasts, and keeps where you are in each in step both ways. See [docs/goals.md](docs/goals.md) for the plan and [research/](research/) for the notes it's based on.
+Plugins connect servers on the Sources page; their passwords and tokens are kept in the system keychain. **Audiobookshelf** brings audiobooks and podcasts, and keeps where you are in each in step both ways. **Navidrome** brings music, with its playlists and starred tracks as iPod playlists, and plays on the iPod go back as scrobbles. See [docs/goals.md](docs/goals.md) for the plan and [research/](research/) for the notes it's based on.
 
 ## Running it
 

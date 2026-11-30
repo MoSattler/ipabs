@@ -13,6 +13,10 @@ export type DeviceRecord = {
 	items: Record<string, { key: string; title: string; addedAt: number }>;
 	/** By dbid: the spot in a book where the iPod and the book's source last agreed. */
 	listening?: Record<string, Spot>;
+	/** Playlists this app made, by name, with the key of the library playlist they hold. Only these are changed or removed. */
+	playlists?: Record<string, string>;
+	/** By dbid: the play count already sent to a track's source as scrobbles. */
+	plays?: Record<string, number>;
 };
 
 const recordPath = (mountpoint: string) => join(mountpoint, ".ipabs", "device.json");

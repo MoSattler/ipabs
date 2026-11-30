@@ -29,6 +29,7 @@ const app = createStore<AppState>({
 	audiobookFolders: [],
 	scanning: false,
 	albums: [],
+	playlists: [],
 	books: [],
 	shows: [],
 	plugins: [],
