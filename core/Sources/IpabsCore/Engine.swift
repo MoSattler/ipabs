@@ -59,6 +59,12 @@ public struct SyncProgress: Equatable, Sendable {
 	/// What's happening to the item being copied, and its title.
 	public var doing: Doing?
 	public var item: String?
+	/// How far that has got: bytes while it downloads or copies, how much of its length while it converts.
+	public enum ItemProgress: Equatable, Sendable {
+		case bytes(Int64, of: Int64)
+		case fraction(Double)
+	}
+	public var itemProgress: ItemProgress?
 	/// How many items are done, of how many.
 	public var done = 0
 	public var total = 0
@@ -639,12 +645,18 @@ public final class Engine {
 			default: .copying
 			}
 			progress.item = title
+			progress.itemProgress = nil
 			progress.done = done
 			progress.total = total
+		case .advanced(let doing, let along):
+			// Only for what the item is doing now: a late report from what it did before is dropped.
+			guard progress.step == .copying, progress.doing == doing, progress.done == done else { return }
+			progress.itemProgress = along
 		case .writing:
 			progress.step = .writing
 			progress.doing = nil
 			progress.item = nil
+			progress.itemProgress = nil
 		}
 		activity = .syncing(progress)
 	}

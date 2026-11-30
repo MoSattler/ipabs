@@ -12,6 +12,8 @@ enum Syncer {
 		case downloading(String)
 		case converting(String)
 		case copying(String)
+		/// How far the item has got with what it's doing.
+		case advanced(SyncProgress.Doing, SyncProgress.ItemProgress)
 		/// The database and ipabs's record, flushed to the iPod.
 		case writing
 	}
@@ -127,7 +129,13 @@ enum Syncer {
 			do {
 				let prepared = try await prepare(add, context, index, total)
 				context.progress(.copying(title), index, total)
-				let copy = try await IpodQueue.run { session.add(prepared.addition, keepingFree: reserve) }
+				let pacer = Pacer()
+				let progress = context.progress
+				let copy = try await IpodQueue.run {
+					session.add(prepared.addition, keepingFree: reserve) { across, size in
+						if pacer.due() { progress(.advanced(.copying, .bytes(across, of: size)), index, total) }
+					}
+				}
 				// The download and the conversion were only needed to copy it.
 				for file in prepared.temporary { try? FileManager.default.removeItem(atPath: file) }
 				if let source = context.sources[add.item.source] { await source.discard(add.item) }
@@ -189,6 +197,40 @@ enum Syncer {
 		}
 	}
 
+	/// How long the item plays.
+	private static func durationMs(_ item: SourceItem) -> Int {
+		switch item {
+		case .music(let track): track.audio.durationMs
+		case .audiobook(let book): book.durationMs
+		case .podcast(_, let episode): episode.durationMs
+		}
+	}
+
+	/// Passes on how far an item has got at most four times a second: more would only redraw the panel.
+	private final class Pacer: @unchecked Sendable {
+		private let lock = NSLock()
+		private var last = Date.distantPast
+		private var bytes: Int64 = 0
+
+		/// Whether it's time to pass on another report.
+		func due() -> Bool {
+			lock.withLock {
+				let now = Date()
+				guard now.timeIntervalSince(last) >= 0.25 else { return false }
+				last = now
+				return true
+			}
+		}
+
+		/// Counts bytes that came in, and returns how many have so far.
+		func add(_ new: Int64) -> Int64 {
+			lock.withLock {
+				bytes += new
+				return bytes
+			}
+		}
+	}
+
 	/// How big the item's own files are, downloaded.
 	private static func sourceBytes(_ item: SourceItem) -> Int64 {
 		switch item {
@@ -208,11 +250,24 @@ enum Syncer {
 		guard let source = context.sources[add.item.source] else { throw UserError("Its source isn't connected.") }
 		let title = add.item.title
 		if add.item.source == .navidrome || add.item.source == .audiobookshelf { context.progress(.downloading(title), index, total) }
-		let files = try await source.files(for: add.item)
+		let expected = sourceBytes(add.item)
+		let downloads = Pacer()
+		let files = try await HTTP.$onBytes.withValue({ new in
+			let arrived = downloads.add(new)
+			if downloads.due() { context.progress(.advanced(.downloading, .bytes(arrived, of: max(arrived, expected))), index, total) }
+		}) {
+			try await source.files(for: add.item)
+		}
 		guard let first = files.first else { throw UserError("It has no audio.") }
 		// A cover is a nice extra: an item without one still goes on the iPod.
 		var artwork: String?
 		if let dir = context.artDir { artwork = await source.artwork(for: add.item, in: dir) }
+		// How much of it a conversion has done, from the seconds ffmpeg reports.
+		let length = Double(durationMs(add.item)) / 1000
+		let conversions = Pacer()
+		let converted: @Sendable (Double) -> Void = { seconds in
+			if length > 0, conversions.due() { context.progress(.advanced(.converting, .fraction(min(seconds / length, 1))), index, total) }
+		}
 		func converter() throws -> Converter {
 			context.progress(.converting(title), index, total)
 			guard let converter = context.converter else { throw UserError("It needs converting, and ffmpeg isn't installed.") }
@@ -226,7 +281,7 @@ enum Syncer {
 			var codec = track.audio.codec
 			var sampleRate = track.audio.sampleRate
 			if case .convert(let to, let rate, let downmix, _) = add.decision {
-				file = try await converter().convert(first, signature: "\(track.size):\(track.modified)", codec: to, sampleRate: rate, downmix: downmix, spoken: false, channels: track.audio.channels)
+				file = try await converter().convert(first, signature: "\(track.size):\(track.modified)", codec: to, sampleRate: rate, downmix: downmix, spoken: false, channels: track.audio.channels, progress: converted)
 				temporary.append(file)
 				codec = to.rawValue
 				sampleRate = rate ?? sampleRate
@@ -256,14 +311,14 @@ enum Syncer {
 			var chapters = book.chapters
 			var durationMs = book.durationMs
 			if add.merge {
-				let merged = try await converter().mergeBook(files, title: book.title, author: book.author, signature: book.signature, channels: book.audio.channels, fileTitles: book.fileTitles, known: book.chapters)
+				let merged = try await converter().mergeBook(files, title: book.title, author: book.author, signature: book.signature, channels: book.audio.channels, fileTitles: book.fileTitles, known: book.chapters, progress: converted)
 				file = merged.path
 				temporary.append(file)
 				codec = "aac"
 				chapters = merged.chapters
 				if merged.durationMs > 0 { durationMs = merged.durationMs }
 			} else if case .convert(let to, let rate, let downmix, _) = add.decision {
-				file = try await converter().convert(first, signature: book.signature, codec: to, sampleRate: rate, downmix: downmix, spoken: true, channels: book.audio.channels)
+				file = try await converter().convert(first, signature: book.signature, codec: to, sampleRate: rate, downmix: downmix, spoken: true, channels: book.audio.channels, progress: converted)
 				temporary.append(file)
 				codec = to.rawValue
 			}

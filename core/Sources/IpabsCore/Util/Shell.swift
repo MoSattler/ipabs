@@ -20,8 +20,8 @@ enum Shell {
 	}
 
 	/// Runs a program and returns what it printed. Throws with its error output when it fails.
-	/// Cancelling the task stops the program.
-	static func run(_ executable: String, _ arguments: [String]) async throws -> Data {
+	/// Cancelling the task stops the program. `onLine` hears each line it prints, as it prints it.
+	static func run(_ executable: String, _ arguments: [String], onLine: (@Sendable (String) -> Void)? = nil) async throws -> Data {
 		let process = Process()
 		process.executableURL = URL(fileURLWithPath: executable)
 		process.arguments = arguments
@@ -59,7 +59,18 @@ enum Shell {
 				// Both pipes are read while the program runs: a full pipe would stall it.
 				group.enter()
 				DispatchQueue.global().async {
-					output.stdout = out.fileHandleForReading.readDataToEndOfFile()
+					var line = Data()
+					while true {
+						let chunk = out.fileHandleForReading.availableData
+						if chunk.isEmpty { break }
+						output.stdout.append(chunk)
+						guard let onLine else { continue }
+						line.append(chunk)
+						while let end = line.firstIndex(of: 0x0A) {
+							onLine(String(decoding: line[line.startIndex ..< end], as: UTF8.self))
+							line.removeSubrange(line.startIndex ... end)
+						}
+					}
 					group.leave()
 				}
 				group.enter()

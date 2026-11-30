@@ -74,12 +74,19 @@ enum HTTP {
 		return (data, http)
 	}
 
+	/// Set around downloads to hear how many more bytes have come in, as they come in.
+	@TaskLocal static var onBytes: (@Sendable (Int64) -> Void)?
+
 	/// Downloads to a path, through a temp file so a broken download never looks finished.
 	static func download(_ request: URLRequest, to path: URL) async throws {
 		let temp: URL
 		let response: URLResponse
 		do {
+			#if canImport(FoundationNetworking)
 			(temp, response) = try await session.download(for: request)
+			#else
+			(temp, response) = try await session.download(for: request, delegate: onBytes.map(Arrivals.init))
+			#endif
 		} catch {
 			throw Unreachable(host: request.url?.host ?? "the server", reason: error.localizedDescription)
 		}
@@ -92,6 +99,30 @@ enum HTTP {
 		try? FileManager.default.removeItem(at: path)
 		try FileManager.default.moveItem(at: temp, to: path)
 	}
+
+	#if !canImport(FoundationNetworking)
+	/// Tells `onBytes` what a download has brought in since it last told it.
+	private final class Arrivals: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+		private let report: @Sendable (Int64) -> Void
+		private let lock = NSLock()
+		private var told: Int64 = 0
+		private var watch: NSKeyValueObservation?
+
+		init(_ report: @escaping @Sendable (Int64) -> Void) { self.report = report }
+
+		func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+			watch = task.observe(\.countOfBytesReceived) { [weak self] task, _ in self?.arrived(task.countOfBytesReceived) }
+		}
+
+		private func arrived(_ received: Int64) {
+			let new = lock.withLock {
+				defer { told = max(told, received) }
+				return received - told
+			}
+			if new > 0 { report(new) }
+		}
+	}
+	#endif
 
 	/// A server address as typed, cleaned up: "music.example.com/" → "https://music.example.com".
 	static func serverAddress(_ text: String) throws -> URL {

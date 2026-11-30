@@ -229,3 +229,59 @@ private final class Stopper: @unchecked Sendable {
 	let converted = root.appendingPathComponent("cache/converted").path
 	#expect(((try? FileManager.default.contentsOfDirectory(atPath: converted)) ?? []).filter { !$0.hasPrefix(".") }.isEmpty)
 }
+
+/// What a callback heard, from whichever thread it was called on.
+private final class Heard<Value>: @unchecked Sendable {
+	private let lock = NSLock()
+	private var values: [Value] = []
+	func append(_ value: Value) { lock.withLock { values.append(value) } }
+	var all: [Value] { lock.withLock { values } }
+}
+
+/// A program's lines reach a listener.
+@Test func aProgramsLinesReachAListener() async throws {
+	let heard = Heard<String>()
+	_ = try await Shell.run("/bin/sh", ["-c", "echo one; echo two"]) { heard.append($0) }
+	#expect(heard.all == ["one", "two"])
+}
+
+/// A conversion says how far it is, in seconds of the track, up to its end.
+@Test(.enabled(if: Shell.find("ffmpeg") != nil, "needs ffmpeg"))
+func aConversionSaysHowFarItIs() async throws {
+	let root = FileManager.default.temporaryDirectory.appendingPathComponent("ipabs-test-\(UUID().uuidString)")
+	defer { try? FileManager.default.removeItem(at: root) }
+	try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+	let ffmpeg = try #require(Shell.find("ffmpeg"))
+	let source = root.appendingPathComponent("long.flac").path
+	_ = try await Shell.run(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=120", source])
+	let converter = Converter(ffmpeg: ffmpeg, ffprobe: Shell.find("ffprobe"), cacheDir: root.appendingPathComponent("converted"), audioToolbox: false)
+	let heard = Heard<Double>()
+	_ = try await converter.convert(source, signature: "test", codec: .alac, sampleRate: nil, downmix: false, spoken: false, channels: 1) { heard.append($0) }
+	let seconds = heard.all
+	#expect(!seconds.isEmpty)
+	#expect(seconds == seconds.sorted())
+	#expect((seconds.last ?? 0) > 110)
+}
+
+/// Copying onto the iPod says how many bytes are across, a block at a time, up to the whole file.
+@Test func copyingOntoTheIpodSaysHowFarItIs() throws {
+	let root = FileManager.default.temporaryDirectory.appendingPathComponent("ipabs-test-\(UUID().uuidString)")
+	defer { try? FileManager.default.removeItem(at: root) }
+	let pod = root.appendingPathComponent("pod").path
+	try FileManager.default.createDirectory(atPath: pod, withIntermediateDirectories: true)
+	try Ipod.initStandIn(at: pod)
+	let file = root.appendingPathComponent("Big.mp3")
+	try Data(count: 9_000_000).write(to: file)
+	let addition = IpodAddition(file: file.path, kind: .music, title: "Big", artist: "Artist", album: "Album", albumArtist: "Artist", filetype: "MPEG audio file", durationMs: 1000, bitrate: 128, sampleRate: 44100)
+	let session = try IpodSession(at: pod)
+	var reports: [(across: Int64, size: Int64)] = []
+	let copy = session.add(addition, keepingFree: 0) { reports.append(($0, $1)) }
+	guard case .added = copy else {
+		Issue.record("It wasn't copied: \(copy)")
+		return
+	}
+	#expect(reports.map(\.across) == [4_194_304, 8_388_608, 9_000_000])
+	#expect(reports.allSatisfy { $0.size == 9_000_000 })
+	_ = try session.save()
+	#expect(try Ipod.read(at: pod).tracks.compactMap(\.title) == ["Big"])
+}

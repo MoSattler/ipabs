@@ -507,7 +507,12 @@ public actor AudiobookshelfSource: Source {
 			for (index, name) in book.files.enumerated() {
 				let path = dir.appendingPathComponent(String(format: "%03d-%@", index + 1, name))
 				let ino = (name as NSString).deletingPathExtension
-				if !FileManager.default.fileExists(atPath: path.path) { try await client.downloadFile(item: book.path, ino: ino, to: path) }
+				if let size = FileManager.default.stat(path.path)?.size {
+					// Here from an earlier sync that was cut short: it counts as downloaded.
+					HTTP.onBytes?(size)
+				} else {
+					try await client.downloadFile(item: book.path, ino: ino, to: path)
+				}
 				paths.append(path.path)
 			}
 			return paths

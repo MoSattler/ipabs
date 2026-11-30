@@ -384,11 +384,15 @@ struct SyncingView: View {
 				if state == .current, step == .copying, progress.total > 0 {
 					ProgressBar(fraction: Double(progress.done) / Double(progress.total))
 					if let doing = progress.doing, let item = progress.item {
-						Text("\(doing == .downloading ? "Downloading" : doing == .converting ? "Converting" : "Copying") \(item)")
-							.font(.system(size: 12.5))
-							.foregroundStyle(Palette.muted)
-							.lineLimit(1)
-							.truncationMode(.middle)
+						// The amount stays whole; a long title gives way.
+						HStack(spacing: 4) {
+							Text("\(doing == .downloading ? "Downloading" : doing == .converting ? "Converting" : "Copying") \(item)")
+								.lineLimit(1)
+								.truncationMode(.tail)
+							if let amount { Text("· \(amount)").fixedSize() }
+						}
+						.font(.system(size: 12.5))
+						.foregroundStyle(Palette.muted)
 					}
 				}
 			}
@@ -410,10 +414,20 @@ struct SyncingView: View {
 			case .done: "Copied"
 			case .waiting: "Copying"
 			case .current where progress.total == 0: "Copying"
-			case .current: "Copying \(progress.done) of \(progress.total)"
+			// The item it's on, as Finder counts: the first is "1 of …" while it downloads.
+			case .current: "Copying \(min(progress.done + 1, progress.total)) of \(progress.total)"
 			}
 		case .writing: "Writing to the iPod"
 		case .ejecting: "Ejecting"
+		}
+	}
+
+	/// How far the item has got: "1.2 GB of 2.4 GB", or "45%".
+	private var amount: String? {
+		switch progress.itemProgress {
+		case .bytes(let done, let of)?: "\(formatBytes(done)) of \(formatBytes(of))"
+		case .fraction(let fraction)?: "\(Int(fraction * 100))%"
+		case nil: nil
 		}
 	}
 }
