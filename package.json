@@ -1,6 +1,6 @@
 {
 	"name": "ipabs",
-	"version": "0.9.0",
+	"version": "0.10.0",
 	"description": "Syncs music, audiobooks and podcasts to classic iPods",
 	"private": true
 }

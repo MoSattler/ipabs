@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.0](https://github.com/MoSattler/ipabs/compare/v0.9.0...v0.10.0) (2026-11-30)
+
+
+### Features
+
+* a row each for downloading, preparing and writing to the iPod ([136f162](https://github.com/MoSattler/ipabs/commit/136f1620c336fe5d1c262de7d503b536771ce63b))
+* a row each for downloading, preparing and writing to the iPod ([4c59b25](https://github.com/MoSattler/ipabs/commit/4c59b25f21f6f7f1c61c923dc374524b8baa0fc2))
+
 ## [0.9.0](https://github.com/MoSattler/ipabs/compare/v0.8.0...v0.9.0) (2026-11-30)
 
 
