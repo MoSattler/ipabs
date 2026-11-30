@@ -145,7 +145,8 @@ export type SyncPlan = {
 };
 
 export type SyncProgress = {
-	phase: "downloading" | "converting" | "writing" | "done" | "failed";
+	/** `writing`: everything is copied, and the sync waits until it's all on the iPod. */
+	phase: "downloading" | "converting" | "copying" | "writing" | "done" | "failed";
 	done: number;
 	total: number;
 	current: string | null;

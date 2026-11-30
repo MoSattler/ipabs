@@ -213,8 +213,13 @@ export function createMockApi(): Api {
 		importOpml: () => done,
 		planSync: async () => state.plan,
 		runSync: async () => {
+			const wait = () => new Promise((resolve) => setTimeout(resolve, 1500));
 			patch({ sync: { phase: "converting", done: 1, total: 4, current: "Kind of Blue", message: null, summary: [] } });
-			await new Promise((resolve) => setTimeout(resolve, 1500));
+			await wait();
+			patch({ sync: { phase: "copying", done: 2, total: 4, current: "So What", message: null, summary: [] } });
+			await wait();
+			patch({ sync: { phase: "writing", done: 4, total: 4, current: null, message: null, summary: [] } });
+			await wait();
 			patch({ sync: { phase: "done", done: 1, total: 1, current: null, message: null, summary: ["Added 15 tracks, 1 audiobook, 1 episode.", "Removed 1 track."] } });
 		},
 		refreshDevice: () => done,
