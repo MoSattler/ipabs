@@ -80,6 +80,15 @@ struct KindScreen: View {
 								Rules(kind: kind)
 							}
 						}
+						if kind == .music, current == .navidrome {
+							Label {
+								Text("Plays sync to Navidrome").foregroundStyle(Palette.goodText)
+							} icon: {
+								Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Palette.good)
+							}
+							.font(.system(size: 13))
+							.padding(.horizontal, 4)
+						}
 					}
 					.padding(.horizontal, 14)
 					.padding(.vertical, 16)
@@ -226,8 +235,8 @@ struct NavidromeSignIn: View {
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 8) {
-			TextField("Server address", text: $server).textContentType(.URL)
-			SecureField("API key", text: $apiKey)
+			TextField("Server address", text: $server).textContentType(.URL).field()
+			SecureField("API key", text: $apiKey).field()
 			if let error { Text(error).font(.system(size: 12.5)).foregroundStyle(Palette.warning).fixedSize(horizontal: false, vertical: true) }
 			Button(busy ? "Signing in…" : "Sign in") {
 				Task {
@@ -243,7 +252,6 @@ struct NavidromeSignIn: View {
 			.buttonStyle(.small)
 			.disabled(busy || server.isEmpty || apiKey.isEmpty)
 		}
-		.textFieldStyle(.roundedBorder)
 	}
 }
 
@@ -257,9 +265,9 @@ struct AudiobookshelfSignIn: View {
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 8) {
-			TextField("Server address", text: $server).textContentType(.URL)
-			TextField("Username", text: $username).textContentType(.username)
-			SecureField("Password", text: $password).textContentType(.password)
+			TextField("Server address", text: $server).textContentType(.URL).field()
+			TextField("Username", text: $username).textContentType(.username).field()
+			SecureField("Password", text: $password).textContentType(.password).field()
 			if let error { Text(error).font(.system(size: 12.5)).foregroundStyle(Palette.warning).fixedSize(horizontal: false, vertical: true) }
 			HStack(spacing: 8) {
 				Button(busy ? "Signing in…" : "Sign in") {
@@ -273,7 +281,6 @@ struct AudiobookshelfSignIn: View {
 			}
 			.buttonStyle(.small)
 		}
-		.textFieldStyle(.roundedBorder)
 	}
 
 	private func signIn(_ attempt: @escaping () async throws -> Void) {
@@ -330,20 +337,17 @@ struct Rules: View {
 			Card {
 				VStack(alignment: .leading, spacing: 10) {
 					HStack {
-						Text("Newest unplayed of each show").font(.system(size: 14, weight: .medium))
+						Text("Newest unplayed of each show").font(.system(size: 14, weight: .semibold))
 						Spacer(minLength: 8)
 						if let size = size({ _ in }) { Text(size).font(.system(size: 13)).monospacedDigit().foregroundStyle(Palette.muted) }
 					}
-					Picker("Newest unplayed of each show", selection: Binding(get: { settings.podcastNewest }, set: { count in update { $0.podcastNewest = count } })) {
-						Text("1").tag(1)
-						Text("3").tag(3)
-						Text("5").tag(5)
-						Text("All").tag(0)
-					}
-					.pickerStyle(.segmented)
-					.labelsHidden()
+					Segmented(
+						options: [("1", 1), ("3", 3), ("5", 5), ("All", 0)],
+						selection: Binding(get: { settings.podcastNewest }, set: { count in update { $0.podcastNewest = count } })
+					)
 				}
-				.padding(14)
+				.padding(.horizontal, 14)
+				.padding(.vertical, 12)
 			}
 		}
 	}
@@ -364,7 +368,7 @@ struct Playlists: View {
 	@Environment(Engine.self) private var engine
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 6) {
+		VStack(alignment: .leading, spacing: 0) {
 			if engine.playlists.isEmpty {
 				Text("No playlists yet").font(.system(size: 13)).foregroundStyle(Palette.secondary)
 			}
@@ -383,11 +387,12 @@ struct Playlists: View {
 					HStack {
 						Text(playlist.name).lineLimit(1)
 						Spacer(minLength: 8)
-						Text(playlist.trackKeys.count.formatted()).monospacedDigit().foregroundStyle(Palette.muted)
+						Text(playlist.trackKeys.count.formatted()).font(.system(size: 13)).monospacedDigit().foregroundStyle(Palette.muted)
 					}
-					.font(.system(size: 13))
+					.font(.system(size: 13.5))
 				}
 				.toggleStyle(.checkbox)
+				.frame(minHeight: 36)
 			}
 		}
 	}
