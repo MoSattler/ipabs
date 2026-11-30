@@ -93,9 +93,9 @@ Windows, iPhone/iPod touch, video, photos, firmware restore, Spotify/Apple Music
 
 | Decision | Options and notes |
 |---|---|
-| App stack | Linux support rules out a SwiftUI app. Recommended: **Electrobun** (TypeScript on Bun with a React UI, like Stault) plus a small C helper program that uses libgpod. Electrobun officially supports macOS and Ubuntu 24.04+; other distros are community-supported |
+| App stack | **Decided:** Electrobun (TypeScript on Bun with a React UI, like Stault) plus a small C helper program that uses libgpod. Electrobun officially supports macOS and Ubuntu 24.04+; other distros are community-supported |
 | Plugin format | TypeScript modules loaded by the app, or separate processes? Are third-party plugins allowed, and how much do we trust them? |
-| Podcast directory | Apple's search API (no key, what PodCenter uses) or Podcast Index (open, needs a free API key) |
+| Podcast directory | Apple's search API for now (no key, what PodCenter uses). Podcast Index (open, needs a free API key) is the alternative |
 | Audiobook merging | Merge locally with ffmpeg (works for any account), or use Audiobookshelf's M4B tool (admin only, and it permanently replaces the files on the server) |
 | Conflict rule for positions | Proposal: the most recent change wins (iPod "last played" time vs the server's update time), and a position never moves backwards without asking |
 | Nano 6th and 7th generation | Supported only if an open `hashAB` implementation exists |

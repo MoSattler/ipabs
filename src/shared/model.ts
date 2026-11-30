@@ -1,0 +1,156 @@
+/** What the main process knows, mirrored in the webview. */
+
+export type Platform = "macos" | "linux" | "windows";
+export type Kind = "music" | "audiobook" | "podcast";
+
+export type Device = {
+	mountpoint: string;
+	/** The volume's name, which is the name the iPod was given. */
+	name: string;
+	modelName: string | null;
+	generation: string | null;
+	modelNumber: string | null;
+	capacityGB: number | null;
+	totalBytes: number;
+	freeBytes: number;
+	/** Why the database can't be written, when it can't. */
+	writeBlocker: string | null;
+	/** Mac-formatted (HFS+): Linux can read it but not change it. */
+	macFormatted: boolean;
+	supportsArtwork: boolean;
+	/** False until the iPod's database has been read. */
+	loaded: boolean;
+	error: string | null;
+	counts: { music: number; audiobook: number; podcast: number; other: number };
+	usage: { music: number; audiobook: number; podcast: number; other: number };
+	playlists: { name: string; tracks: number }[];
+};
+
+/** An album from the music folders. Albums are what you put on the iPod. */
+export type Album = {
+	id: string;
+	title: string;
+	artist: string;
+	year: number | null;
+	tracks: number;
+	durationMs: number;
+	sizeBytes: number;
+	/** File formats in the album, such as "mp3" or "flac". */
+	formats: string[];
+	wanted: boolean;
+	/** How many of its tracks are on the iPod now. */
+	onDevice: number;
+};
+
+export type Book = {
+	id: string;
+	title: string;
+	author: string;
+	durationMs: number;
+	/** Audio files the book is made of. More than one are merged into one .m4b at sync. */
+	files: number;
+	chapters: number;
+	sizeBytes: number;
+	wanted: boolean;
+	onDevice: boolean;
+	/** Where the iPod is in the book, when it's there. */
+	positionMs: number | null;
+	finished: boolean;
+};
+
+export type KeepRule = "latest1" | "latest3" | "latest5" | "allUnplayed" | "manual";
+
+export type Episode = {
+	id: string;
+	showId: string;
+	title: string;
+	publishedAt: number;
+	durationMs: number;
+	sizeBytes: number;
+	downloaded: boolean;
+	/** Picked by hand to go on the iPod. */
+	picked: boolean;
+	/** Goes on the iPod at the next sync: picked, or chosen by the show's rule. */
+	wanted: boolean;
+	onDevice: boolean;
+	played: boolean;
+	positionMs: number;
+};
+
+export type Show = {
+	id: string;
+	title: string;
+	author: string;
+	feedUrl: string;
+	artworkUrl: string | null;
+	keep: KeepRule;
+	removePlayed: boolean;
+	episodes: Episode[];
+	refreshedAt: number;
+	error: string | null;
+};
+
+export type SearchResult = {
+	title: string;
+	author: string;
+	feedUrl: string;
+	artworkUrl: string | null;
+	episodes: number;
+};
+
+export type PlanAdd = {
+	key: string;
+	kind: Kind;
+	title: string;
+	detail: string;
+	sizeBytes: number;
+	/** What happens to the file on the way: copied as it is, converted, or merged from several. */
+	transform: "copy" | "convert" | "merge" | "download";
+	reason: string | null;
+};
+
+export type PlanRemove = { dbid: string; kind: Kind; title: string; detail: string; sizeBytes: number };
+
+export type PlanUpdate = { dbid: string; title: string; detail: string };
+
+export type SyncPlan = {
+	adds: PlanAdd[];
+	removes: PlanRemove[];
+	updates: PlanUpdate[];
+	/** Things left out, and why. */
+	skipped: string[];
+	addBytes: number;
+	removeBytes: number;
+	/** True when what's added doesn't fit, even after the removals. */
+	tooBig: boolean;
+};
+
+export type SyncProgress = {
+	phase: "downloading" | "converting" | "writing" | "done" | "failed";
+	done: number;
+	total: number;
+	current: string | null;
+	message: string | null;
+	/** Plain-language outcome lines once it's finished. */
+	summary: string[];
+};
+
+export type Toast = { id: number; text: string; sub?: string };
+
+export type AppState = {
+	platform: Platform;
+	ready: boolean;
+	device: Device | null;
+	/** Several iPods connected: the others, by mountpoint and name. */
+	otherDevices: { mountpoint: string; name: string }[];
+	musicFolders: string[];
+	audiobookFolders: string[];
+	scanning: boolean;
+	albums: Album[];
+	books: Book[];
+	shows: Show[];
+	plan: SyncPlan | null;
+	sync: SyncProgress | null;
+	tools: { ffmpeg: boolean; helper: boolean };
+	lastSync: number | null;
+};

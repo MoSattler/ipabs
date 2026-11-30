@@ -1,0 +1,641 @@
+/*
+ * ipod-helper: reads and writes a classic iPod's database through libgpod.
+ *
+ *   ipod-helper info  <mountpoint>
+ *   ipod-helper list  <mountpoint>
+ *   ipod-helper apply <mountpoint> <plan.json>
+ *
+ * Each command prints one JSON object on stdout and exits 0, or prints
+ * {"error": "..."} and exits 1. `apply` also writes progress to stderr, one
+ * JSON object per line: {"done": 3, "total": 10, "title": "..."}.
+ *
+ * `apply` changes the database in memory and writes it once, at the end, so
+ * an interrupted run never leaves a half-written database. Tracks are named
+ * by their dbid, which stays the same across writes; libgpod renumbers the
+ * short track ids every time it writes.
+ */
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <time.h>
+
+#include <glib.h>
+#include <glib/gstdio.h>
+#include <gpod/itdb.h>
+
+#include "cJSON.h"
+
+/* --- Output helpers ------------------------------------------------------ */
+
+static void print_json(cJSON *json)
+{
+	char *text = cJSON_PrintUnformatted(json);
+	fputs(text, stdout);
+	fputc('\n', stdout);
+	free(text);
+	cJSON_Delete(json);
+}
+
+static int fail(const char *message)
+{
+	cJSON *json = cJSON_CreateObject();
+	cJSON_AddStringToObject(json, "error", message);
+	print_json(json);
+	return 1;
+}
+
+static int fail_gerror(const char *what, GError *error)
+{
+	gchar *message = g_strdup_printf("%s: %s", what, error ? error->message : "unknown error");
+	int status = fail(message);
+	g_free(message);
+	if (error) g_error_free(error);
+	return status;
+}
+
+static void add_string(cJSON *object, const char *key, const char *value)
+{
+	if (value && *value) cJSON_AddStringToObject(object, key, value);
+	else cJSON_AddNullToObject(object, key);
+}
+
+static gchar *dbid_string(guint64 dbid)
+{
+	return g_strdup_printf("%016" G_GINT64_MODIFIER "x", dbid);
+}
+
+/* --- Reading the plan ---------------------------------------------------- */
+
+static const char *get_string(const cJSON *object, const char *key)
+{
+	const cJSON *item = cJSON_GetObjectItemCaseSensitive(object, key);
+	return cJSON_IsString(item) && item->valuestring[0] ? item->valuestring : NULL;
+}
+
+static double get_number(const cJSON *object, const char *key, double fallback)
+{
+	const cJSON *item = cJSON_GetObjectItemCaseSensitive(object, key);
+	return cJSON_IsNumber(item) ? item->valuedouble : fallback;
+}
+
+static gboolean get_bool(const cJSON *object, const char *key, gboolean fallback)
+{
+	const cJSON *item = cJSON_GetObjectItemCaseSensitive(object, key);
+	if (cJSON_IsBool(item)) return cJSON_IsTrue(item);
+	return fallback;
+}
+
+static gchar *dup_string(const cJSON *object, const char *key)
+{
+	const char *value = get_string(object, key);
+	return value ? g_strdup(value) : NULL;
+}
+
+/* --- Device -------------------------------------------------------------- */
+
+/* Models whose database must be signed, and how. */
+typedef enum { SIGN_NONE, SIGN_HASH58, SIGN_HASH72, SIGN_UNSUPPORTED } Signing;
+
+static Signing signing_for(Itdb_IpodGeneration generation)
+{
+	switch (generation) {
+	case ITDB_IPOD_GENERATION_CLASSIC_1:
+	case ITDB_IPOD_GENERATION_CLASSIC_2:
+	case ITDB_IPOD_GENERATION_CLASSIC_3:
+	case ITDB_IPOD_GENERATION_NANO_3:
+	case ITDB_IPOD_GENERATION_NANO_4:
+		return SIGN_HASH58;
+	case ITDB_IPOD_GENERATION_NANO_5:
+		return SIGN_HASH72;
+	case ITDB_IPOD_GENERATION_NANO_6:
+	case ITDB_IPOD_GENERATION_TOUCH_1:
+	case ITDB_IPOD_GENERATION_TOUCH_2:
+	case ITDB_IPOD_GENERATION_TOUCH_3:
+	case ITDB_IPOD_GENERATION_TOUCH_4:
+	case ITDB_IPOD_GENERATION_IPHONE_1:
+	case ITDB_IPOD_GENERATION_IPHONE_2:
+	case ITDB_IPOD_GENERATION_IPHONE_3:
+	case ITDB_IPOD_GENERATION_IPHONE_4:
+	case ITDB_IPOD_GENERATION_IPAD_1:
+	case ITDB_IPOD_GENERATION_MOBILE:
+		return SIGN_UNSUPPORTED;
+	default:
+		return SIGN_NONE;
+	}
+}
+
+static const char *signing_name(Signing signing)
+{
+	switch (signing) {
+	case SIGN_HASH58: return "hash58";
+	case SIGN_HASH72: return "hash72";
+	case SIGN_UNSUPPORTED: return "unsupported";
+	default: return "none";
+	}
+}
+
+/*
+ * Why this iPod's database can't be written, or NULL when it can. Writing a
+ * database for a model we can't identify, or without what its signature
+ * needs, leaves an iPod that shows no music.
+ */
+static gchar *write_blocker(Itdb_Device *device, const gchar *mountpoint)
+{
+	const Itdb_IpodInfo *info = itdb_device_get_ipod_info(device);
+	if (!info || info->ipod_generation == ITDB_IPOD_GENERATION_UNKNOWN)
+		return g_strdup("This iPod's model couldn't be identified, so its database isn't written.");
+
+	Signing signing = signing_for(info->ipod_generation);
+	if (signing == SIGN_UNSUPPORTED)
+		return g_strdup_printf("Writing to an %s isn't supported yet.",
+			itdb_info_get_ipod_generation_string(info->ipod_generation));
+
+	if (signing == SIGN_HASH58) {
+		gchar *guid = itdb_device_get_sysinfo(device, "FirewireGuid");
+		gboolean has_guid = guid && *guid;
+		g_free(guid);
+		if (!has_guid)
+			return g_strdup("The iPod's FireWire ID is missing from its SysInfo file, so its database can't be signed.");
+	}
+
+	if (signing == SIGN_HASH72) {
+		gchar *hash_info = g_build_filename(mountpoint, "iPod_Control", "Device", "HashInfo", NULL);
+		gboolean exists = g_file_test(hash_info, G_FILE_TEST_EXISTS);
+		g_free(hash_info);
+		if (!exists)
+			return g_strdup("This iPod nano needs one sync with Finder or iTunes first, to create the file its database signature needs.");
+	}
+	return NULL;
+}
+
+static Itdb_Device *open_device(const gchar *mountpoint)
+{
+	Itdb_Device *device = itdb_device_new();
+	itdb_device_set_mountpoint(device, mountpoint);
+	itdb_device_read_sysinfo(device);
+	return device;
+}
+
+static int cmd_info(const gchar *mountpoint)
+{
+	gchar *control = g_build_filename(mountpoint, "iPod_Control", NULL);
+	gboolean is_ipod = g_file_test(control, G_FILE_TEST_IS_DIR);
+	g_free(control);
+	if (!is_ipod) return fail("There's no iPod_Control folder here, so this isn't an iPod in disk mode.");
+
+	Itdb_Device *device = open_device(mountpoint);
+	const Itdb_IpodInfo *info = itdb_device_get_ipod_info(device);
+	cJSON *json = cJSON_CreateObject();
+
+	if (info && info->ipod_generation != ITDB_IPOD_GENERATION_UNKNOWN) {
+		add_string(json, "modelNumber", info->model_number);
+		add_string(json, "modelName", itdb_info_get_ipod_model_name_string(info->ipod_model));
+		add_string(json, "generation", itdb_info_get_ipod_generation_string(info->ipod_generation));
+		cJSON_AddNumberToObject(json, "capacityGB", info->capacity);
+		cJSON_AddStringToObject(json, "signing", signing_name(signing_for(info->ipod_generation)));
+	} else {
+		cJSON_AddNullToObject(json, "modelNumber");
+		cJSON_AddNullToObject(json, "modelName");
+		cJSON_AddNullToObject(json, "generation");
+		cJSON_AddNullToObject(json, "capacityGB");
+		cJSON_AddNullToObject(json, "signing");
+	}
+
+	gchar *model_string = itdb_device_get_sysinfo(device, "ModelNumStr");
+	add_string(json, "sysinfoModel", model_string);
+	g_free(model_string);
+	gchar *guid = itdb_device_get_sysinfo(device, "FirewireGuid");
+	cJSON_AddBoolToObject(json, "hasFirewireId", guid && *guid);
+	g_free(guid);
+
+	cJSON_AddBoolToObject(json, "supportsArtwork", itdb_device_supports_artwork(device));
+	cJSON_AddBoolToObject(json, "supportsPodcasts", itdb_device_supports_podcast(device));
+	cJSON_AddBoolToObject(json, "supportsVideo", itdb_device_supports_video(device));
+
+	gchar *blocker = write_blocker(device, mountpoint);
+	add_string(json, "writeBlocker", blocker);
+	g_free(blocker);
+
+	struct statvfs fs;
+	if (statvfs(mountpoint, &fs) == 0) {
+		cJSON_AddNumberToObject(json, "totalBytes", (double)fs.f_blocks * fs.f_frsize);
+		cJSON_AddNumberToObject(json, "freeBytes", (double)fs.f_bavail * fs.f_frsize);
+	}
+
+	itdb_device_free(device);
+	print_json(json);
+	return 0;
+}
+
+/* --- Listing ------------------------------------------------------------- */
+
+static const char *media_kind(guint32 mediatype)
+{
+	if (mediatype & ITDB_MEDIATYPE_AUDIOBOOK) return "audiobook";
+	if (mediatype & ITDB_MEDIATYPE_PODCAST) return "podcast";
+	if (mediatype & (ITDB_MEDIATYPE_MOVIE | ITDB_MEDIATYPE_MUSICVIDEO | ITDB_MEDIATYPE_TVSHOW)) return "video";
+	return "music";
+}
+
+static cJSON *track_json(Itdb_Track *track)
+{
+	cJSON *json = cJSON_CreateObject();
+	gchar *dbid = dbid_string(track->dbid);
+	cJSON_AddStringToObject(json, "dbid", dbid);
+	g_free(dbid);
+	add_string(json, "title", track->title);
+	add_string(json, "artist", track->artist);
+	add_string(json, "album", track->album);
+	add_string(json, "albumArtist", track->albumartist);
+	add_string(json, "genre", track->genre);
+	add_string(json, "composer", track->composer);
+	cJSON_AddNumberToObject(json, "trackNumber", track->track_nr);
+	cJSON_AddNumberToObject(json, "discNumber", track->cd_nr);
+	cJSON_AddNumberToObject(json, "year", track->year);
+	cJSON_AddNumberToObject(json, "durationMs", track->tracklen);
+	cJSON_AddNumberToObject(json, "size", track->size);
+	cJSON_AddNumberToObject(json, "bitrate", track->bitrate);
+	cJSON_AddNumberToObject(json, "sampleRate", track->samplerate);
+	add_string(json, "filetype", track->filetype);
+	cJSON_AddStringToObject(json, "kind", media_kind(track->mediatype));
+	cJSON_AddNumberToObject(json, "mediaType", track->mediatype);
+	cJSON_AddNumberToObject(json, "playCount", track->playcount);
+	cJSON_AddNumberToObject(json, "rating", track->rating);
+	cJSON_AddNumberToObject(json, "lastPlayed", (double)track->time_played);
+	cJSON_AddNumberToObject(json, "added", (double)track->time_added);
+	cJSON_AddNumberToObject(json, "bookmarkMs", track->bookmark_time);
+	cJSON_AddBoolToObject(json, "rememberPosition", track->remember_playback_position != 0);
+	cJSON_AddBoolToObject(json, "skipShuffle", track->skip_when_shuffling != 0);
+	/* iTunes marks a podcast episode unplayed with 2 and played with 1. */
+	cJSON_AddNumberToObject(json, "markUnplayed", track->mark_unplayed);
+	cJSON_AddBoolToObject(json, "compilation", track->compilation != 0);
+	cJSON_AddBoolToObject(json, "hasArtwork", itdb_track_has_thumbnails(track));
+	add_string(json, "podcastUrl", track->podcasturl);
+	add_string(json, "podcastRss", track->podcastrss);
+
+	gchar *path = itdb_filename_on_ipod(track);
+	add_string(json, "path", path);
+	g_free(path);
+
+	cJSON *chapters = cJSON_AddArrayToObject(json, "chapters");
+	if (track->chapterdata) {
+		for (GList *l = track->chapterdata->chapters; l; l = l->next) {
+			Itdb_Chapter *chapter = l->data;
+			cJSON *c = cJSON_CreateObject();
+			cJSON_AddNumberToObject(c, "startMs", chapter->startpos);
+			add_string(c, "title", chapter->chaptertitle);
+			cJSON_AddItemToArray(chapters, c);
+		}
+	}
+	return json;
+}
+
+static int cmd_list(const gchar *mountpoint)
+{
+	GError *error = NULL;
+	Itdb_iTunesDB *db = itdb_parse(mountpoint, &error);
+	if (!db) return fail_gerror("Couldn't read the iPod's database", error);
+
+	cJSON *json = cJSON_CreateObject();
+	cJSON *tracks = cJSON_AddArrayToObject(json, "tracks");
+	for (GList *l = db->tracks; l; l = l->next) cJSON_AddItemToArray(tracks, track_json(l->data));
+
+	cJSON *playlists = cJSON_AddArrayToObject(json, "playlists");
+	for (GList *l = db->playlists; l; l = l->next) {
+		Itdb_Playlist *playlist = l->data;
+		cJSON *p = cJSON_CreateObject();
+		add_string(p, "name", playlist->name);
+		cJSON_AddBoolToObject(p, "master", itdb_playlist_is_mpl(playlist));
+		cJSON_AddBoolToObject(p, "podcasts", itdb_playlist_is_podcasts(playlist));
+		cJSON_AddBoolToObject(p, "smart", playlist->is_spl);
+		cJSON *members = cJSON_AddArrayToObject(p, "tracks");
+		/* The master playlist lists every track; its members would only repeat them. */
+		if (!itdb_playlist_is_mpl(playlist)) {
+			for (GList *m = playlist->members; m; m = m->next) {
+				gchar *dbid = dbid_string(((Itdb_Track *)m->data)->dbid);
+				cJSON_AddItemToArray(members, cJSON_CreateString(dbid));
+				g_free(dbid);
+			}
+		}
+		cJSON_AddItemToArray(playlists, p);
+	}
+
+	itdb_free(db);
+	print_json(json);
+	return 0;
+}
+
+/* --- Applying a plan ----------------------------------------------------- */
+
+static Itdb_Track *track_by_dbid(Itdb_iTunesDB *db, const char *dbid_text)
+{
+	if (!dbid_text) return NULL;
+	guint64 dbid = g_ascii_strtoull(dbid_text, NULL, 16);
+	for (GList *l = db->tracks; l; l = l->next) {
+		Itdb_Track *track = l->data;
+		if (track->dbid == dbid) return track;
+	}
+	return NULL;
+}
+
+static Itdb_Playlist *ensure_podcasts_playlist(Itdb_iTunesDB *db)
+{
+	Itdb_Playlist *podcasts = itdb_playlist_podcasts(db);
+	if (podcasts) return podcasts;
+	podcasts = itdb_playlist_new("Podcasts", FALSE);
+	itdb_playlist_set_podcasts(podcasts);
+	itdb_playlist_add(db, podcasts, -1);
+	return podcasts;
+}
+
+static Itdb_Playlist *ensure_playlist(Itdb_iTunesDB *db, const char *name)
+{
+	for (GList *l = db->playlists; l; l = l->next) {
+		Itdb_Playlist *playlist = l->data;
+		if (itdb_playlist_is_mpl(playlist) || itdb_playlist_is_podcasts(playlist) || playlist->is_spl) continue;
+		if (playlist->name && strcmp(playlist->name, name) == 0) return playlist;
+	}
+	Itdb_Playlist *playlist = itdb_playlist_new(name, FALSE);
+	itdb_playlist_add(db, playlist, -1);
+	return playlist;
+}
+
+/* Takes a track out of every playlist and the database, and frees it. */
+static void detach_track(Itdb_iTunesDB *db, Itdb_Track *track)
+{
+	for (GList *l = db->playlists; l; l = l->next) {
+		Itdb_Playlist *playlist = l->data;
+		while (itdb_playlist_contains_track(playlist, track)) itdb_playlist_remove_track(playlist, track);
+	}
+	itdb_track_remove(track);
+}
+
+/* True when path lies inside the iPod's music folder: the only place this program deletes files. */
+static gboolean inside_music_dir(const gchar *mountpoint, const gchar *path)
+{
+	gchar *music = itdb_get_music_dir(mountpoint);
+	if (!music) return FALSE;
+	gchar *prefix = g_str_has_suffix(music, G_DIR_SEPARATOR_S) ? g_strdup(music) : g_strconcat(music, G_DIR_SEPARATOR_S, NULL);
+	gboolean inside = g_str_has_prefix(path, prefix) && strstr(path, "..") == NULL;
+	g_free(prefix);
+	g_free(music);
+	return inside;
+}
+
+static void progress(int done, int total, const char *title)
+{
+	cJSON *json = cJSON_CreateObject();
+	cJSON_AddNumberToObject(json, "done", done);
+	cJSON_AddNumberToObject(json, "total", total);
+	add_string(json, "title", title);
+	char *text = cJSON_PrintUnformatted(json);
+	fprintf(stderr, "%s\n", text);
+	fflush(stderr);
+	free(text);
+	cJSON_Delete(json);
+}
+
+static void add_failure(cJSON *failed, const char *key, const cJSON *id, const char *message)
+{
+	cJSON *f = cJSON_CreateObject();
+	cJSON_AddItemToObject(f, key, cJSON_Duplicate(id, 1));
+	cJSON_AddStringToObject(f, "error", message);
+	cJSON_AddItemToArray(failed, f);
+}
+
+static Itdb_Track *new_track(const cJSON *spec)
+{
+	Itdb_Track *track = itdb_track_new();
+	track->title = dup_string(spec, "title");
+	track->artist = dup_string(spec, "artist");
+	track->album = dup_string(spec, "album");
+	track->albumartist = dup_string(spec, "albumArtist");
+	track->genre = dup_string(spec, "genre");
+	track->composer = dup_string(spec, "composer");
+	track->comment = dup_string(spec, "comment");
+	track->description = dup_string(spec, "description");
+	track->filetype = dup_string(spec, "filetype");
+	track->sort_artist = dup_string(spec, "sortArtist");
+	track->sort_albumartist = dup_string(spec, "sortAlbumArtist");
+	track->sort_album = dup_string(spec, "sortAlbum");
+	track->sort_title = dup_string(spec, "sortTitle");
+	track->track_nr = (gint32)get_number(spec, "trackNumber", 0);
+	track->tracks = (gint32)get_number(spec, "trackCount", 0);
+	track->cd_nr = (gint32)get_number(spec, "discNumber", 0);
+	track->cds = (gint32)get_number(spec, "discCount", 0);
+	track->year = (gint32)get_number(spec, "year", 0);
+	track->tracklen = (gint32)get_number(spec, "durationMs", 0);
+	track->bitrate = (gint32)get_number(spec, "bitrate", 0);
+	track->samplerate = (guint16)get_number(spec, "sampleRate", 44100);
+	track->rating = (guint32)get_number(spec, "rating", 0);
+	track->bookmark_time = (guint32)get_number(spec, "bookmarkMs", 0);
+	track->compilation = get_bool(spec, "compilation", FALSE) ? 1 : 0;
+	track->time_added = time(NULL);
+	track->time_modified = track->time_added;
+	track->time_released = (time_t)get_number(spec, "releasedAt", 0);
+	track->visible = 1;
+
+	const char *kind = get_string(spec, "kind");
+	if (kind && strcmp(kind, "audiobook") == 0) {
+		track->mediatype = ITDB_MEDIATYPE_AUDIOBOOK;
+		track->remember_playback_position = 1;
+		track->skip_when_shuffling = 1;
+	} else if (kind && strcmp(kind, "podcast") == 0) {
+		track->mediatype = ITDB_MEDIATYPE_PODCAST;
+		track->remember_playback_position = 1;
+		track->skip_when_shuffling = 1;
+		track->mark_unplayed = get_bool(spec, "played", FALSE) ? 0x01 : 0x02;
+		track->podcasturl = dup_string(spec, "podcastUrl");
+		track->podcastrss = dup_string(spec, "podcastRss");
+		track->category = dup_string(spec, "category");
+	} else {
+		track->mediatype = ITDB_MEDIATYPE_AUDIO;
+	}
+
+	const cJSON *chapters = cJSON_GetObjectItemCaseSensitive(spec, "chapters");
+	if (cJSON_IsArray(chapters) && cJSON_GetArraySize(chapters) > 0) {
+		Itdb_Chapterdata *data = itdb_chapterdata_new();
+		const cJSON *chapter;
+		cJSON_ArrayForEach(chapter, chapters) {
+			gchar *title = dup_string(chapter, "title");
+			itdb_chapterdata_add_chapter(data, (guint32)get_number(chapter, "startMs", 0), title ? title : "");
+			g_free(title);
+		}
+		track->chapterdata = data;
+	}
+	return track;
+}
+
+static int cmd_apply(const gchar *mountpoint, const gchar *plan_path)
+{
+	gchar *plan_text = NULL;
+	GError *error = NULL;
+	if (!g_file_get_contents(plan_path, &plan_text, NULL, &error))
+		return fail_gerror("Couldn't read the sync plan", error);
+	cJSON *plan = cJSON_Parse(plan_text);
+	g_free(plan_text);
+	if (!plan) return fail("The sync plan isn't valid JSON.");
+
+	Itdb_Device *device = open_device(mountpoint);
+	gchar *blocker = write_blocker(device, mountpoint);
+	gboolean supports_artwork = itdb_device_supports_artwork(device);
+	itdb_device_free(device);
+	if (blocker) {
+		int status = fail(blocker);
+		g_free(blocker);
+		cJSON_Delete(plan);
+		return status;
+	}
+
+	Itdb_iTunesDB *db = itdb_parse(mountpoint, &error);
+	if (!db) {
+		cJSON_Delete(plan);
+		return fail_gerror("Couldn't read the iPod's database", error);
+	}
+
+	const cJSON *removals = cJSON_GetObjectItemCaseSensitive(plan, "remove");
+	const cJSON *additions = cJSON_GetObjectItemCaseSensitive(plan, "add");
+	const cJSON *updates = cJSON_GetObjectItemCaseSensitive(plan, "update");
+	int total = cJSON_GetArraySize(removals) + cJSON_GetArraySize(additions) + cJSON_GetArraySize(updates);
+	int done = 0;
+
+	cJSON *result = cJSON_CreateObject();
+	cJSON *removed = cJSON_AddArrayToObject(result, "removed");
+	cJSON *added = cJSON_AddArrayToObject(result, "added");
+	cJSON *updated = cJSON_AddArrayToObject(result, "updated");
+	cJSON *failed = cJSON_AddArrayToObject(result, "failed");
+
+	/* Removals first, so their space is free for what comes in. */
+	const cJSON *item;
+	cJSON_ArrayForEach(item, removals) {
+		Itdb_Track *track = track_by_dbid(db, cJSON_IsString(item) ? item->valuestring : NULL);
+		if (!track) {
+			add_failure(failed, "dbid", item, "This track isn't on the iPod any more.");
+		} else {
+			progress(done, total, track->title);
+			gchar *file = itdb_filename_on_ipod(track);
+			detach_track(db, track);
+			if (file && inside_music_dir(mountpoint, file)) g_unlink(file);
+			g_free(file);
+			cJSON_AddItemToArray(removed, cJSON_Duplicate(item, 1));
+		}
+		done++;
+	}
+
+	cJSON_ArrayForEach(item, updates) {
+		Itdb_Track *track = track_by_dbid(db, get_string(item, "dbid"));
+		const cJSON *id = cJSON_GetObjectItemCaseSensitive(item, "dbid");
+		if (!track) {
+			add_failure(failed, "dbid", id, "This track isn't on the iPod any more.");
+		} else {
+			const cJSON *bookmark = cJSON_GetObjectItemCaseSensitive(item, "bookmarkMs");
+			if (cJSON_IsNumber(bookmark)) track->bookmark_time = (guint32)bookmark->valuedouble;
+			const cJSON *played = cJSON_GetObjectItemCaseSensitive(item, "played");
+			if (cJSON_IsBool(played)) track->mark_unplayed = cJSON_IsTrue(played) ? 0x01 : 0x02;
+			cJSON_AddItemToArray(updated, cJSON_Duplicate(id, 1));
+		}
+		done++;
+	}
+
+	int index = 0;
+	cJSON_ArrayForEach(item, additions) {
+		const char *file = get_string(item, "file");
+		const char *title = get_string(item, "title");
+		cJSON *index_json = cJSON_CreateNumber(index);
+		progress(done, total, title);
+
+		struct stat st;
+		if (!file || g_stat(file, &st) != 0) {
+			add_failure(failed, "index", index_json, "The file to copy is missing.");
+		} else {
+			Itdb_Track *track = new_track(item);
+			track->size = (guint32)st.st_size;
+			itdb_track_add(db, track, -1);
+			itdb_playlist_add_track(itdb_playlist_mpl(db), track, -1);
+			if (track->mediatype == ITDB_MEDIATYPE_PODCAST)
+				itdb_playlist_add_track(ensure_podcasts_playlist(db), track, -1);
+
+			const cJSON *playlists = cJSON_GetObjectItemCaseSensitive(item, "playlists");
+			const cJSON *name;
+			cJSON_ArrayForEach(name, playlists) {
+				if (cJSON_IsString(name) && name->valuestring[0])
+					itdb_playlist_add_track(ensure_playlist(db, name->valuestring), track, -1);
+			}
+
+			const char *artwork = get_string(item, "artwork");
+			if (artwork && supports_artwork) itdb_track_set_thumbnails(track, artwork);
+
+			GError *copy_error = NULL;
+			if (itdb_cp_track_to_ipod(track, file, &copy_error)) {
+				cJSON *a = cJSON_CreateObject();
+				cJSON_AddNumberToObject(a, "index", index);
+				gchar *dbid = dbid_string(track->dbid);
+				cJSON_AddStringToObject(a, "dbid", dbid);
+				g_free(dbid);
+				gchar *path = itdb_filename_on_ipod(track);
+				add_string(a, "path", path);
+				g_free(path);
+				cJSON_AddItemToArray(added, a);
+			} else {
+				/* A full iPod stops the run: everything after this would fail the same way. */
+				gboolean full = copy_error && copy_error->domain == G_FILE_ERROR && copy_error->code == G_FILE_ERROR_NOSPC;
+				add_failure(failed, "index", index_json, copy_error ? copy_error->message : "Copying failed.");
+				if (copy_error) g_error_free(copy_error);
+				detach_track(db, track);
+				if (full) {
+					cJSON_AddBoolToObject(result, "full", TRUE);
+					cJSON_Delete(index_json);
+					break;
+				}
+			}
+		}
+		cJSON_Delete(index_json);
+		done++;
+		index++;
+	}
+
+	progress(done, total, NULL);
+	if (!itdb_write(db, &error)) {
+		gchar *message = g_strdup_printf("Couldn't save the iPod's database: %s", error ? error->message : "unknown error");
+		cJSON_AddStringToObject(result, "error", message);
+		g_free(message);
+		if (error) g_error_free(error);
+		itdb_free(db);
+		cJSON_Delete(plan);
+		print_json(result);
+		return 1;
+	}
+
+	itdb_free(db);
+	cJSON_Delete(plan);
+	print_json(result);
+	return 0;
+}
+
+/* Sets up an empty iPod database in a folder, for tests: a stand-in iPod without the hardware. */
+static int cmd_init(const gchar *mountpoint, const gchar *model_number)
+{
+	GError *error = NULL;
+	if (!itdb_init_ipod(mountpoint, model_number, "Test iPod", &error))
+		return fail_gerror("Couldn't set up the iPod", error);
+	cJSON *json = cJSON_CreateObject();
+	cJSON_AddBoolToObject(json, "ok", TRUE);
+	print_json(json);
+	return 0;
+}
+
+int main(int argc, char **argv)
+{
+	if (argc >= 3 && strcmp(argv[1], "info") == 0) return cmd_info(argv[2]);
+	if (argc >= 3 && strcmp(argv[1], "list") == 0) return cmd_list(argv[2]);
+	if (argc >= 4 && strcmp(argv[1], "apply") == 0) return cmd_apply(argv[2], argv[3]);
+	if (argc >= 4 && strcmp(argv[1], "init") == 0) return cmd_init(argv[2], argv[3]);
+	fprintf(stderr,
+		"usage: ipod-helper info|list <mountpoint>\n"
+		"       ipod-helper apply <mountpoint> <plan.json>\n"
+		"       ipod-helper init <folder> <model number>   (sets up a stand-in iPod for tests)\n");
+	return 2;
+}

@@ -1,0 +1,427 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Album, Book, Device, KeepRule, SearchResult, SyncPlan } from "../shared/model";
+import { naturalCompare } from "./ids";
+import { type DeviceRecord, readDeviceRecord } from "./ipod/device-file";
+import { eject, filesystemType, findIpods } from "./ipod/devices";
+import { type HelperInfo, type HelperList, IpodHelper } from "./ipod/helper";
+import { AudiobookLibrary } from "./library/audiobooks";
+import { MusicLibrary } from "./library/music";
+import { parseOpml, searchPodcasts } from "./podcasts/feeds";
+import { PodcastStore, wantedEpisodeIds } from "./podcasts/store";
+import { SettingsFile } from "./settings";
+import { getState, patchState, toast } from "./state";
+import { Converter } from "./sync/convert";
+import { capsFor } from "./sync/formats";
+import { describePlan, type Library, locate, type Presence, planSync, readBack, type Wants } from "./sync/planner";
+import { runSync } from "./sync/syncer";
+
+export type AppPaths = {
+	dataDir: string;
+	cacheDir: string;
+	helper: string | null;
+	ffmpeg: string | null;
+	ffprobe: string | null;
+	audioToolbox: boolean;
+};
+
+type LoadedDevice = {
+	mountpoint: string;
+	name: string;
+	info: HelperInfo;
+	list: HelperList;
+	record: DeviceRecord;
+	fsType: string | null;
+};
+
+const EMPTY_PRESENCE: Presence = { byKey: new Map(), managed: new Map() };
+const POLL_MS = 2000;
+
+/** Everything the app does, apart from the window. index.ts connects it to the webview. */
+export class App {
+	private readonly settings: SettingsFile;
+	private readonly music: MusicLibrary;
+	private readonly books: AudiobookLibrary;
+	private readonly podcasts: PodcastStore;
+	private readonly helper: IpodHelper | null;
+	private readonly converter: Converter | null;
+	private device: LoadedDevice | null = null;
+	private deviceError: { mountpoint: string; name: string; message: string } | null = null;
+	private selected: string | null = null;
+	private presence: Presence = EMPTY_PRESENCE;
+	private busy = false;
+	private mountsSeen = "";
+
+	constructor(private readonly paths: AppPaths) {
+		this.settings = new SettingsFile(join(paths.dataDir, "settings.json"));
+		this.music = new MusicLibrary(join(paths.cacheDir, "music.json"));
+		this.books = new AudiobookLibrary(join(paths.cacheDir, "audiobooks.json"));
+		this.podcasts = new PodcastStore(join(paths.dataDir, "podcasts.json"), join(paths.dataDir, "episodes"));
+		this.helper = paths.helper ? new IpodHelper(paths.helper) : null;
+		this.converter = paths.ffmpeg
+			? new Converter(paths.ffmpeg, paths.ffprobe, join(paths.cacheDir, "converted"), paths.audioToolbox)
+			: null;
+	}
+
+	async start() {
+		patchState({ ready: true, tools: { ffmpeg: !!this.converter, helper: !!this.helper } });
+		this.publish();
+		await this.rescan();
+		await this.pollDevices();
+		setInterval(() => void this.pollDevices(), POLL_MS);
+		void this.podcasts.refresh().then(() => this.publish());
+	}
+
+	// --- Library --------------------------------------------------------------
+
+	private library(): Library {
+		return { tracks: this.music.all(), books: this.books.all(), shows: this.podcasts.all() };
+	}
+
+	private wants(): Wants {
+		const settings = this.settings.get();
+		return { albums: new Set(settings.wantedAlbums), books: new Set(settings.wantedBooks), episodes: wantedEpisodeIds };
+	}
+
+	async rescan() {
+		patchState({ scanning: true });
+		const { musicFolders, audiobookFolders } = this.settings.get();
+		const { unreadable } = await this.music.scan(musicFolders);
+		await this.books.scan(audiobookFolders);
+		patchState({ scanning: false });
+		if (unreadable) toast(`${unreadable} ${unreadable === 1 ? "file" : "files"} couldn't be read`, "They're left out of the library.");
+		this.relocate();
+		this.publish();
+	}
+
+	async addFolder(kind: "music" | "audiobook", path: string) {
+		const key = kind === "music" ? "musicFolders" : "audiobookFolders";
+		const folders = this.settings.get()[key];
+		if (folders.includes(path)) return;
+		this.settings.update({ [key]: [...folders, path] });
+		this.publish();
+		await this.rescan();
+	}
+
+	async removeFolder(kind: "music" | "audiobook", path: string) {
+		const key = kind === "music" ? "musicFolders" : "audiobookFolders";
+		this.settings.update({ [key]: this.settings.get()[key].filter((folder) => folder !== path) });
+		await this.rescan();
+	}
+
+	setAlbumsWanted(ids: string[], wanted: boolean) {
+		const set = new Set(this.settings.get().wantedAlbums);
+		for (const id of ids) {
+			if (wanted) set.add(id);
+			else set.delete(id);
+		}
+		this.settings.update({ wantedAlbums: [...set] });
+		this.publish();
+	}
+
+	setBookWanted(id: string, wanted: boolean) {
+		const set = new Set(this.settings.get().wantedBooks);
+		if (wanted) set.add(id);
+		else set.delete(id);
+		this.settings.update({ wantedBooks: [...set] });
+		this.publish();
+	}
+
+	// --- Podcasts -------------------------------------------------------------
+
+	search(term: string): Promise<SearchResult[]> {
+		return searchPodcasts(term);
+	}
+
+	async follow(feedUrl: string) {
+		const show = await this.podcasts.follow(feedUrl);
+		this.relocate();
+		this.publish();
+		toast(`Following ${show.title}`, "Its newest 3 unplayed episodes go on the iPod at the next sync.");
+	}
+
+	unfollow(id: string) {
+		this.podcasts.unfollow(id);
+		this.publish();
+	}
+
+	async refreshShows() {
+		await this.podcasts.refresh();
+		this.relocate();
+		this.publish();
+	}
+
+	setShowRule(id: string, change: { keep?: KeepRule; removePlayed?: boolean }) {
+		this.podcasts.update(id, change);
+		this.publish();
+	}
+
+	setEpisode(id: string, change: { picked?: boolean; played?: boolean }) {
+		this.podcasts.updateEpisode(id, change);
+		this.publish();
+	}
+
+	async importOpml(path: string) {
+		const urls = parseOpml(readFileSync(path, "utf8"));
+		let followed = 0;
+		for (const url of urls) {
+			try {
+				await this.podcasts.follow(url);
+				followed++;
+			} catch {
+				// A dead feed in an old OPML file: skip it.
+			}
+		}
+		this.relocate();
+		this.publish();
+		toast(`Followed ${followed} of ${urls.length} shows`);
+	}
+
+	// --- Devices ----------------------------------------------------------------
+
+	selectDevice(mountpoint: string) {
+		this.selected = mountpoint;
+		this.mountsSeen = "";
+		void this.pollDevices();
+	}
+
+	private async pollDevices() {
+		if (this.busy) return;
+		const found = findIpods();
+		const signature = found.map((ipod) => ipod.mountpoint).join("|");
+		if (signature === this.mountsSeen) return;
+		this.mountsSeen = signature;
+
+		const current = found.find((ipod) => ipod.mountpoint === this.selected) ?? found[0] ?? null;
+		this.selected = current?.mountpoint ?? null;
+		patchState({ otherDevices: found.filter((ipod) => ipod.mountpoint !== current?.mountpoint) });
+		if (!current) {
+			this.device = null;
+			this.deviceError = null;
+			this.presence = EMPTY_PRESENCE;
+			this.publish();
+			return;
+		}
+		if (this.device?.mountpoint !== current.mountpoint) await this.loadDevice(current.mountpoint, current.name);
+	}
+
+	async refreshDevice() {
+		const target = this.device ?? this.deviceError;
+		if (target) await this.loadDevice(target.mountpoint, target.name);
+	}
+
+	private async loadDevice(mountpoint: string, name: string) {
+		if (!this.helper) {
+			this.deviceError = { mountpoint, name, message: "The iPod helper is missing. Run `hutch run native` and start the app again." };
+			this.publish();
+			return;
+		}
+		this.busy = true;
+		try {
+			const [info, list, fsType] = await Promise.all([
+				this.helper.info(mountpoint),
+				this.helper.list(mountpoint),
+				filesystemType(mountpoint),
+			]);
+			this.device = { mountpoint, name, info, list, record: readDeviceRecord(mountpoint), fsType };
+			this.deviceError = null;
+			this.relocate();
+		} catch (error) {
+			this.device = null;
+			this.presence = EMPTY_PRESENCE;
+			this.deviceError = { mountpoint, name, message: (error as Error).message };
+		} finally {
+			this.busy = false;
+		}
+		this.publish();
+	}
+
+	/** Matches what's on the iPod to the library, and takes in what the iPod played. */
+	private relocate() {
+		if (!this.device) return;
+		this.presence = locate(this.device.list.tracks, this.device.record, this.library());
+		const { episodes } = readBack(this.presence, this.library());
+		for (const episode of episodes) this.podcasts.updateEpisode(episode.id, { played: episode.played, positionMs: episode.positionMs });
+	}
+
+	async ejectDevice() {
+		if (!this.device || this.busy) return;
+		await eject(this.device.mountpoint);
+		toast(`${this.device.name} can be unplugged`);
+		this.device = null;
+		this.presence = EMPTY_PRESENCE;
+		this.mountsSeen = "";
+		this.publish();
+	}
+
+	// --- Sync -------------------------------------------------------------------
+
+	private writeBlocker(): string | null {
+		if (!this.device) return "No iPod is connected.";
+		if (this.device.info.writeBlocker) return this.device.info.writeBlocker;
+		if (getState().platform === "linux" && this.device.fsType?.includes("hfs")) {
+			return "This iPod is Mac-formatted, and Linux can only read Mac-formatted disks unless their journaling is turned off.";
+		}
+		if (!this.converter) return "ffmpeg wasn't found, so files can't be converted. Install it (brew install ffmpeg, or your distro's ffmpeg package).";
+		return null;
+	}
+
+	planSync(): SyncPlan | null {
+		if (!this.device) return null;
+		const plan = planSync(this.library(), this.wants(), this.presence, capsFor(this.device.info.generation));
+		return describePlan(plan, this.device.info.freeBytes ?? 0);
+	}
+
+	async runSync() {
+		const device = this.device;
+		const blocker = this.writeBlocker();
+		if (!device || blocker || this.busy || !this.helper || !this.converter) {
+			if (blocker) toast("Can't sync", blocker);
+			return;
+		}
+		this.busy = true;
+		const plan = planSync(this.library(), this.wants(), this.presence, capsFor(device.info.generation));
+		patchState({ sync: { phase: "converting", done: 0, total: plan.adds.length, current: null, message: null, summary: [] } });
+		try {
+			const outcome = await runSync(plan, {
+				helper: this.helper,
+				converter: this.converter,
+				podcasts: this.podcasts,
+				artDir: join(this.paths.cacheDir, "art"),
+				planPath: join(this.paths.cacheDir, "sync-plan.json"),
+				mountpoint: device.mountpoint,
+				freeBytes: device.info.freeBytes ?? 0,
+				record: device.record,
+				onProgress: (progress) => patchState({ sync: { ...progress, summary: [] } }),
+			});
+			this.settings.update({ lastSync: Date.now() });
+			patchState({ sync: { phase: "done", done: 1, total: 1, current: null, message: null, summary: outcome.summary } });
+		} catch (error) {
+			patchState({ sync: { phase: "failed", done: 0, total: 0, current: null, message: (error as Error).message, summary: [] } });
+		} finally {
+			this.busy = false;
+		}
+		await this.loadDevice(device.mountpoint, device.name);
+	}
+
+	// --- State for the UI -------------------------------------------------------
+
+	private describeDevice(): Device | null {
+		if (this.deviceError) {
+			return {
+				mountpoint: this.deviceError.mountpoint,
+				name: this.deviceError.name,
+				modelName: null,
+				generation: null,
+				modelNumber: null,
+				capacityGB: null,
+				totalBytes: 0,
+				freeBytes: 0,
+				writeBlocker: this.deviceError.message,
+				macFormatted: false,
+				supportsArtwork: false,
+				loaded: false,
+				error: this.deviceError.message,
+				counts: { music: 0, audiobook: 0, podcast: 0, other: 0 },
+				usage: { music: 0, audiobook: 0, podcast: 0, other: 0 },
+				playlists: [],
+			};
+		}
+		if (!this.device) return null;
+		const { info, list, fsType } = this.device;
+		const counts = { music: 0, audiobook: 0, podcast: 0, other: 0 };
+		const usage = { music: 0, audiobook: 0, podcast: 0, other: 0 };
+		for (const track of list.tracks) {
+			const kind = track.kind === "video" ? "other" : track.kind;
+			counts[kind]++;
+			usage[kind] += track.size;
+		}
+		const total = info.totalBytes ?? 0;
+		const free = info.freeBytes ?? 0;
+		usage.other += Math.max(0, total - free - usage.music - usage.audiobook - usage.podcast - usage.other);
+		return {
+			mountpoint: this.device.mountpoint,
+			name: this.device.name,
+			modelName: info.modelName,
+			generation: info.generation,
+			modelNumber: info.sysinfoModel ?? info.modelNumber,
+			capacityGB: info.capacityGB,
+			totalBytes: total,
+			freeBytes: free,
+			writeBlocker: this.writeBlocker(),
+			macFormatted: !!fsType?.includes("hfs"),
+			supportsArtwork: info.supportsArtwork,
+			loaded: true,
+			error: null,
+			counts,
+			usage,
+			playlists: list.playlists
+				.filter((playlist) => !playlist.master && !playlist.podcasts)
+				.map((playlist) => ({ name: playlist.name ?? "Untitled", tracks: playlist.tracks.length })),
+		};
+	}
+
+	private describeAlbums(): Album[] {
+		const wanted = new Set(this.settings.get().wantedAlbums);
+		const albums = new Map<string, Album>();
+		for (const track of this.music.all()) {
+			const album = albums.get(track.albumId) ?? {
+				id: track.albumId,
+				title: track.album,
+				artist: track.albumArtist,
+				year: track.year,
+				tracks: 0,
+				durationMs: 0,
+				sizeBytes: 0,
+				formats: [],
+				wanted: wanted.has(track.albumId),
+				onDevice: 0,
+			};
+			album.tracks++;
+			album.durationMs += track.durationMs;
+			album.sizeBytes += track.size;
+			if (!album.formats.includes(track.container)) album.formats.push(track.container);
+			if (this.presence.byKey.has(track.key)) album.onDevice++;
+			albums.set(track.albumId, album);
+		}
+		return [...albums.values()].sort((a, b) => naturalCompare(a.artist, b.artist) || naturalCompare(a.title, b.title));
+	}
+
+	private describeBooks(): Book[] {
+		const wanted = new Set(this.settings.get().wantedBooks);
+		return this.books
+			.all()
+			.map((book) => {
+				const track = this.presence.byKey.get(book.key);
+				return {
+					id: book.id,
+					title: book.title,
+					author: book.author,
+					durationMs: book.durationMs,
+					files: book.files.length,
+					chapters: book.chapters.length || (book.files.length > 1 ? book.files.length : 0),
+					sizeBytes: book.sizeBytes,
+					wanted: wanted.has(book.id),
+					onDevice: !!track,
+					positionMs: track ? track.bookmarkMs : null,
+					finished: track ? track.playCount > 0 && track.bookmarkMs === 0 : false,
+				};
+			})
+			.sort((a, b) => naturalCompare(a.author, b.author) || naturalCompare(a.title, b.title));
+	}
+
+	/** Recomputes everything the UI shows from the services' state. */
+	publish() {
+		const settings = this.settings.get();
+		patchState({
+			musicFolders: settings.musicFolders,
+			audiobookFolders: settings.audiobookFolders,
+			lastSync: settings.lastSync,
+			device: this.describeDevice(),
+			albums: this.describeAlbums(),
+			books: this.describeBooks(),
+			shows: this.podcasts.describe(new Set(this.presence.byKey.keys())),
+			plan: this.busy ? getState().plan : this.planSync(),
+		});
+	}
+}

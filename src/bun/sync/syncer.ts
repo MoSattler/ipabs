@@ -1,0 +1,196 @@
+import { statSync } from "node:fs";
+import { dirname, extname } from "node:path";
+import type { SyncProgress } from "../../shared/model";
+import { type DeviceRecord, writeDeviceRecord } from "../ipod/device-file";
+import type { AddSpec, IpodHelper } from "../ipod/helper";
+import type { PodcastStore } from "../podcasts/store";
+import { findArtwork, showArtwork } from "./artwork";
+import type { Converter } from "./convert";
+import type { AddItem, Plan } from "./planner";
+
+export type SyncContext = {
+	helper: IpodHelper;
+	converter: Converter;
+	podcasts: PodcastStore;
+	artDir: string;
+	planPath: string;
+	mountpoint: string;
+	freeBytes: number;
+	record: DeviceRecord;
+	onProgress: (progress: Omit<SyncProgress, "summary">) => void;
+};
+
+export type SyncOutcome = { summary: string[]; failed: number };
+
+const RESERVE_BYTES = 50_000_000;
+
+function filetypeOf(path: string, codec?: string): string {
+	const ext = extname(path).toLowerCase();
+	if (ext === ".mp3") return "MPEG audio file";
+	if (codec?.includes("alac")) return "Apple Lossless audio file";
+	if (ext === ".aif" || ext === ".aiff") return "AIFF audio file";
+	return "AAC audio file";
+}
+
+const kbps = (bytes: number, durationMs: number) => (durationMs > 0 ? Math.round((bytes * 8) / durationMs) : 128);
+
+/** Gets one item's file ready to copy: downloads, converts or merges it. */
+async function prepare(add: AddItem, ctx: SyncContext): Promise<AddSpec> {
+	if (add.kind === "music") {
+		const { track, decision } = add;
+		const file =
+			decision.action === "convert"
+				? await ctx.converter.convert(track.path, `${track.size}:${track.mtimeMs}`, decision, false, track.channels)
+				: track.path;
+		const size = statSync(file).size;
+		return {
+			file,
+			kind: "music",
+			title: track.title,
+			artist: track.artist,
+			album: track.album,
+			albumArtist: track.albumArtist,
+			genre: track.genre ?? undefined,
+			composer: track.composer ?? undefined,
+			filetype: filetypeOf(file, decision.action === "convert" ? decision.codec : track.codec),
+			trackNumber: track.trackNumber ?? undefined,
+			trackCount: track.trackCount ?? undefined,
+			// A missing disc number sorts a track above the rest of its album on the iPod.
+			discNumber: track.discNumber ?? 1,
+			discCount: track.discCount ?? 1,
+			year: track.year ?? undefined,
+			durationMs: track.durationMs,
+			bitrate: decision.action === "convert" ? kbps(size, track.durationMs) : track.bitrate || kbps(size, track.durationMs),
+			sampleRate: decision.action === "convert" && decision.sampleRate ? decision.sampleRate : track.sampleRate,
+			compilation: track.compilation,
+			artwork: (await findArtwork([track.path], dirname(track.path), ctx.artDir, track.albumId.replace(":", "-"))) ?? undefined,
+		};
+	}
+
+	if (add.kind === "audiobook") {
+		const { book, decision } = add;
+		let file = book.files[0];
+		let chapters = book.chapters;
+		let durationMs = book.durationMs;
+		if (add.merge) {
+			const merged = await ctx.converter.mergeBook(book.files, {
+				title: book.title,
+				author: book.author,
+				signature: book.signature,
+				channels: book.audio.channels,
+				chapterTitles: book.fileTitles ?? [],
+			});
+			file = merged.path;
+			chapters = merged.chapters;
+			durationMs = merged.durationMs || durationMs;
+		} else if (decision.action === "convert") {
+			file = await ctx.converter.convert(file, book.signature, decision, true, book.audio.channels);
+		}
+		const size = statSync(file).size;
+		return {
+			file,
+			kind: "audiobook",
+			title: book.title,
+			artist: book.author,
+			album: book.title,
+			albumArtist: book.author,
+			genre: "Audiobook",
+			filetype: filetypeOf(file),
+			durationMs,
+			bitrate: kbps(size, durationMs),
+			sampleRate: book.audio.sampleRate,
+			chapters,
+			artwork: (await findArtwork(book.files, dirname(book.files[0]), ctx.artDir, `book-${book.id}`)) ?? undefined,
+		};
+	}
+
+	const { show, episode } = add;
+	const file = await ctx.podcasts.downloadEpisode(show, episode);
+	const size = statSync(file).size;
+	const durationMs = episode.durationMs || (await ctx.converter.durationMs(file));
+	return {
+		file,
+		kind: "podcast",
+		title: episode.title,
+		artist: show.author || show.title,
+		album: show.title,
+		albumArtist: show.author || show.title,
+		genre: "Podcast",
+		description: episode.description.slice(0, 1000),
+		filetype: filetypeOf(file),
+		durationMs,
+		bitrate: kbps(size, durationMs),
+		sampleRate: 44100,
+		podcastUrl: episode.url,
+		podcastRss: show.feedUrl,
+		releasedAt: Math.round(episode.publishedAt / 1000),
+		played: episode.played,
+		bookmarkMs: episode.positionMs,
+		artwork: (await showArtwork(show.artworkUrl, ctx.artDir, `show-${show.id}`)) ?? undefined,
+	};
+}
+
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+/** Runs a plan: prepares every file, then changes the iPod's database in one write. */
+export async function runSync(plan: Plan, ctx: SyncContext): Promise<SyncOutcome> {
+	const specs: (AddSpec & { key: string })[] = [];
+	const failures: string[] = [];
+	const total = plan.adds.length;
+
+	for (const [index, add] of plan.adds.entries()) {
+		const title = add.kind === "music" ? add.track.title : add.kind === "audiobook" ? add.book.title : add.episode.title;
+		const downloading = add.kind === "podcast";
+		ctx.onProgress({ phase: downloading ? "downloading" : "converting", done: index, total, current: title, message: null });
+		try {
+			specs.push({ ...(await prepare(add, ctx)), key: add.key });
+		} catch (error) {
+			failures.push(`${title}: ${(error as Error).message}`);
+		}
+	}
+
+	const bytes = specs.reduce((sum, spec) => sum + statSync(spec.file).size, 0);
+	if (bytes > ctx.freeBytes + plan.removeBytes - RESERVE_BYTES) {
+		throw new Error("What's picked doesn't fit on the iPod. Unpick something and sync again.");
+	}
+
+	ctx.onProgress({ phase: "writing", done: 0, total: specs.length + plan.removes.length + plan.updates.length, current: null, message: null });
+	const result = await ctx.helper.apply(
+		ctx.mountpoint,
+		{
+			add: specs.map(({ key: _key, ...spec }) => spec),
+			remove: plan.removes.map((remove) => remove.dbid),
+			update: plan.updates.map((update) => ({ dbid: update.dbid, played: update.played })),
+		},
+		ctx.planPath,
+		(progress) => ctx.onProgress({ phase: "writing", ...progress, current: progress.title, message: null }),
+	);
+
+	const now = Date.now();
+	for (const added of result.added) {
+		const spec = specs[added.index];
+		ctx.record.items[added.dbid] = { key: spec.key, title: spec.title, addedAt: now };
+	}
+	for (const dbid of result.removed) delete ctx.record.items[dbid];
+	writeDeviceRecord(ctx.mountpoint, ctx.record);
+
+	for (const failure of result.failed) {
+		const name = failure.index !== undefined ? specs[failure.index]?.title : failure.dbid;
+		failures.push(`${name ?? "A track"}: ${failure.error}`);
+	}
+
+	const kinds = { music: 0, audiobook: 0, podcast: 0 };
+	for (const added of result.added) kinds[specs[added.index].kind]++;
+	const summary: string[] = [];
+	const addedParts = [
+		kinds.music && plural(kinds.music, "track", "tracks"),
+		kinds.audiobook && plural(kinds.audiobook, "audiobook", "audiobooks"),
+		kinds.podcast && plural(kinds.podcast, "episode", "episodes"),
+	].filter(Boolean);
+	summary.push(addedParts.length ? `Added ${addedParts.join(", ")}.` : "Nothing new to add.");
+	if (result.removed.length) summary.push(`Removed ${plural(result.removed.length, "track", "tracks")}.`);
+	if (result.updated.length) summary.push(`Updated ${plural(result.updated.length, "episode", "episodes")}.`);
+	if (result.full) summary.push("The iPod filled up, so the rest wasn't copied.");
+	if (failures.length) summary.push(`${plural(failures.length, "item", "items")} failed: ${failures.slice(0, 3).join("; ")}${failures.length > 3 ? "…" : ""}`);
+	return { summary, failed: failures.length };
+}

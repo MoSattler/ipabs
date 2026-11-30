@@ -1,0 +1,164 @@
+/**
+ * Sample data for working on the UI in a plain browser (`hutch run hmr`).
+ * `?nodevice` starts without an iPod.
+ */
+import type { AppState, Episode, Show, SyncPlan } from "../../shared/model";
+import type { Pushes } from "../../shared/rpc";
+import type { Api } from "./index";
+
+const GB = 1_000_000_000;
+const MIN = 60_000;
+
+const episodes = (showId: string, titles: string[]): Episode[] =>
+	titles.map((title, index) => ({
+		id: `${showId}-${index}`,
+		showId,
+		title,
+		publishedAt: Date.UTC(2026, 10, 27 - index * 7),
+		durationMs: (38 + index * 4) * MIN,
+		sizeBytes: 45_000_000,
+		downloaded: index < 3,
+		picked: false,
+		wanted: index < 3,
+		onDevice: index === 2,
+		played: index >= 3,
+		positionMs: index === 2 ? 24 * MIN : 0,
+	}));
+
+const shows: Show[] = [
+	{
+		id: "radiolab",
+		title: "Radiolab",
+		author: "WNYC Studios",
+		feedUrl: "https://example.com/radiolab.xml",
+		artworkUrl: null,
+		keep: "latest3",
+		removePlayed: true,
+		refreshedAt: Date.now(),
+		error: null,
+		episodes: episodes("radiolab", ["Bliss", "Terminal Delirium", "There and Back Again", "More Perfect: Cruel and Unusual", "The Buried Bodies Case", "Octomom"]),
+	},
+	{
+		id: "iot",
+		title: "In Our Time",
+		author: "BBC Radio 4",
+		feedUrl: "https://example.com/iot.xml",
+		artworkUrl: null,
+		keep: "latest1",
+		removePlayed: true,
+		refreshedAt: Date.now(),
+		error: null,
+		episodes: episodes("iot", ["The Printing Press", "Photosynthesis"]),
+	},
+];
+
+const plan: SyncPlan = {
+	adds: [
+		{ key: "a1", kind: "music", title: "In Rainbows · Radiohead", detail: "10 tracks · MP3, copied as is", sizeBytes: 92_000_000, transform: "copy", reason: null },
+		{ key: "a2", kind: "music", title: "Kind of Blue · Miles Davis", detail: "5 tracks · 5 converted to Apple Lossless", sizeBytes: 160_000_000, transform: "convert", reason: "iPods can't play FLAC; it becomes Apple Lossless" },
+		{ key: "b1", kind: "audiobook", title: "Dune · Frank Herbert", detail: "Audiobook · 46 files merged into one .m4b with chapters · 21 h 2 min", sizeBytes: 600_000_000, transform: "merge", reason: null },
+		{ key: "e1", kind: "podcast", title: "Bliss · Radiolab", detail: "Episode · 27 Nov · 38 min", sizeBytes: 45_000_000, transform: "download", reason: null },
+	],
+	removes: [{ dbid: "d1", kind: "podcast", title: "More Perfect: Cruel and Unusual", detail: "WNYC Studios · Radiolab", sizeBytes: 51_000_000 }],
+	updates: [],
+	skipped: ["Old Song: It's copy-protected (DRM), so no iPod outside iTunes can play it."],
+	addBytes: 897_000_000,
+	removeBytes: 51_000_000,
+	tooBig: false,
+};
+
+const noDevice = new URLSearchParams(location.search).has("nodevice");
+
+const state: AppState = {
+	platform: "macos",
+	ready: true,
+	device: noDevice
+		? null
+		: {
+				mountpoint: "/Volumes/iPod",
+				name: "iPod",
+				modelName: "Classic (Silver)",
+				generation: "Classic (1st Gen.)",
+				modelNumber: "xB029",
+				capacityGB: 80,
+				totalBytes: 125.7 * GB,
+				freeBytes: 112.9 * GB,
+				writeBlocker: null,
+				macFormatted: true,
+				supportsArtwork: true,
+				loaded: true,
+				error: null,
+				counts: { music: 277, audiobook: 7, podcast: 9, other: 0 },
+				usage: { music: 7.9 * GB, audiobook: 3.9 * GB, podcast: 0.6 * GB, other: 0.4 * GB },
+				playlists: [{ name: "Favourite Songs", tracks: 0 }],
+			},
+	otherDevices: [],
+	musicFolders: ["/Users/me/Music/Library"],
+	audiobookFolders: ["/Users/me/Audiobooks"],
+	scanning: false,
+	albums: [
+		{ id: "x1", title: "Transatlanticism", artist: "Death Cab for Cutie", year: 2003, tracks: 11, durationMs: 47 * MIN, sizeBytes: 98_000_000, formats: ["mp3"], wanted: true, onDevice: 11 },
+		{ id: "x2", title: "Idle Moments", artist: "Grant Green", year: 1965, tracks: 4, durationMs: 42 * MIN, sizeBytes: 250_000_000, formats: ["flac"], wanted: true, onDevice: 4 },
+		{ id: "x3", title: "Kind of Blue", artist: "Miles Davis", year: 1959, tracks: 5, durationMs: 46 * MIN, sizeBytes: 290_000_000, formats: ["flac"], wanted: true, onDevice: 0 },
+		{ id: "x4", title: "In Rainbows", artist: "Radiohead", year: 2007, tracks: 10, durationMs: 42 * MIN, sizeBytes: 92_000_000, formats: ["mp3"], wanted: true, onDevice: 0 },
+		{ id: "x5", title: "Black Noise", artist: "Pantha du Prince", year: 2010, tracks: 11, durationMs: 72 * MIN, sizeBytes: 160_000_000, formats: ["m4a"], wanted: false, onDevice: 0 },
+	],
+	books: [
+		{ id: "b1", title: "Service Model", author: "Adrian Tchaikovsky", durationMs: 740 * MIN, files: 1, chapters: 24, sizeBytes: 700_000_000, wanted: true, onDevice: true, positionMs: 372 * MIN, finished: false },
+		{ id: "b2", title: "Dune", author: "Frank Herbert", durationMs: 1262 * MIN, files: 46, chapters: 46, sizeBytes: 1_000_000_000, wanted: true, onDevice: false, positionMs: null, finished: false },
+		{ id: "b3", title: "Cibola Burn", author: "James S. A. Corey", durationMs: 1207 * MIN, files: 1, chapters: 55, sizeBytes: 800_000_000, wanted: true, onDevice: true, positionMs: 0, finished: true },
+		{ id: "b4", title: "Erebus: The Story of a Ship", author: "Michael Palin", durationMs: 666 * MIN, files: 1, chapters: 30, sizeBytes: 300_000_000, wanted: false, onDevice: false, positionMs: null, finished: false },
+	],
+	shows,
+	plan: noDevice ? null : plan,
+	sync: null,
+	tools: { ffmpeg: true, helper: true },
+	lastSync: Date.UTC(2026, 10, 27, 18, 0),
+};
+
+export function createMockApi(): Api {
+	const handlers: { [K in keyof Pushes]?: (payload: Pushes[K]) => void } = {};
+	const patch = (change: Partial<AppState>) => {
+		Object.assign(state, change);
+		handlers.patch?.(change);
+	};
+	const done = Promise.resolve();
+	return {
+		onPush: (type, handler) => {
+			(handlers as Record<string, unknown>)[type] = handler;
+		},
+		getState: async () => state,
+		addFolder: () => done,
+		removeFolder: () => done,
+		rescan: () => done,
+		setAlbumsWanted: async ({ ids, wanted }) =>
+			patch({ albums: state.albums.map((album) => (ids.includes(album.id) ? { ...album, wanted } : album)) }),
+		setBookWanted: async ({ id, wanted }) => patch({ books: state.books.map((book) => (book.id === id ? { ...book, wanted } : book)) }),
+		searchPodcasts: async ({ term }) => [
+			{ title: `${term} (search result)`, author: "A Network", feedUrl: "https://example.com/feed.xml", artworkUrl: null, episodes: 120 },
+		],
+		followShow: () => done,
+		unfollowShow: async ({ id }) => patch({ shows: state.shows.filter((show) => show.id !== id) }),
+		refreshShows: () => done,
+		setShowRule: async ({ id, keep, removePlayed }) =>
+			patch({
+				shows: state.shows.map((show) =>
+					show.id === id ? { ...show, keep: keep ?? show.keep, removePlayed: removePlayed ?? show.removePlayed } : show,
+				),
+			}),
+		setEpisodePicked: async ({ id, picked }) =>
+			patch({ shows: state.shows.map((show) => ({ ...show, episodes: show.episodes.map((e) => (e.id === id ? { ...e, picked, wanted: picked || e.wanted } : e)) })) }),
+		setEpisodePlayed: async ({ id, played }) =>
+			patch({ shows: state.shows.map((show) => ({ ...show, episodes: show.episodes.map((e) => (e.id === id ? { ...e, played } : e)) })) }),
+		importOpml: () => done,
+		planSync: async () => state.plan,
+		runSync: async () => {
+			patch({ sync: { phase: "converting", done: 1, total: 4, current: "Kind of Blue", message: null, summary: [] } });
+			await new Promise((resolve) => setTimeout(resolve, 1500));
+			patch({ sync: { phase: "done", done: 1, total: 1, current: null, message: null, summary: ["Added 15 tracks, 1 audiobook, 1 episode.", "Removed 1 track."] } });
+		},
+		refreshDevice: () => done,
+		ejectDevice: () => done,
+		selectDevice: () => done,
+	};
+}

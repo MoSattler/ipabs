@@ -1,0 +1,12 @@
+.hutch/
+node_modules/
+build/
+dist/
+artifacts/
+native/deps/
+native/.build/
+native/build/
+*.tsbuildinfo
+.DS_Store
+.cottontail-tmp/
+.claude/worktrees/
