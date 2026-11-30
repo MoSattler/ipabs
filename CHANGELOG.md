@@ -1,0 +1,89 @@
+# Changelog
+
+## [0.6.1](https://github.com/MoSattler/ipabs/compare/v0.6.0...v0.6.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* keep the menu-bar panel under its icon ([24c05e8](https://github.com/MoSattler/ipabs/commit/24c05e8af85f11844550fb7e7f2d243da43dd541))
+* keep the menu-bar panel under its icon ([d7aec6a](https://github.com/MoSattler/ipabs/commit/d7aec6a06ec594f40fbc0333aaf3f5fa27ab8a7d))
+
+## [0.6.0](https://github.com/MoSattler/ipabs/compare/v0.5.0...v0.6.0) (2026-11-30)
+
+
+### Features
+
+* show the version and export the log in settings ([79194ed](https://github.com/MoSattler/ipabs/commit/79194ed2c8b799c0982274117685c9f6c9e935ab))
+* show the version and export the log in settings ([5d7007e](https://github.com/MoSattler/ipabs/commit/5d7007eb677ebb601f2c5a5fafecc1f0a5259279))
+
+
+### Bug Fixes
+
+* copy each item as soon as it's ready ([89f83d9](https://github.com/MoSattler/ipabs/commit/89f83d95c3435ee719f4a4b4c7283ab428c8d80a))
+* copy each item as soon as it's ready ([a2bc685](https://github.com/MoSattler/ipabs/commit/a2bc6854bc39b9528340f536527d3a89db32e96e))
+* show what's wrong with each kind on a new iPod ([40d2c00](https://github.com/MoSattler/ipabs/commit/40d2c00f124fb04e8e99ae985f66ed4de3f54460))
+* show what's wrong with each kind on a new iPod ([6f424b2](https://github.com/MoSattler/ipabs/commit/6f424b29b8014ca61d10a894edcd80573566053c))
+
+## [0.5.0](https://github.com/MoSattler/ipabs/compare/v0.4.0...v0.5.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* ipabs runs on macOS only for now, and it no longer follows podcast feeds itself: podcasts come from Audiobookshelf. Settings and sign-ins from 0.x aren't carried over. What 0.x put on an iPod is still recognised, and stays until its kind is set up again.
+
+### Features
+
+* rebuild ipabs as a menu-bar app in Swift ([b3450ee](https://github.com/MoSattler/ipabs/commit/b3450ee37bd38446c7798fa360acfcfee883b45b))
+
+
+### Bug Fixes
+
+* match the menu-bar popover to its design ([e2d5bfb](https://github.com/MoSattler/ipabs/commit/e2d5bfb6172c232caee041e86579233975a93556))
+* match the menu-bar popover to its design ([0126731](https://github.com/MoSattler/ipabs/commit/0126731918f4b0c51dcd991a2b407664c4f294c4))
+
+## [0.4.0](https://github.com/MoSattler/ipabs/compare/v0.3.0...v0.4.0) (2026-11-30)
+
+
+### Features
+
+* show track, book and episode counts as badges in the sidebar ([964836b](https://github.com/MoSattler/ipabs/commit/964836bd929c5d61826feb53e64098e1049864da))
+* show track, book and episode counts as badges in the sidebar ([d11740b](https://github.com/MoSattler/ipabs/commit/d11740b39cc483f79d3e97e724c13ed15237e726))
+
+
+### Bug Fixes
+
+* leave room on the iPod to save its database ([a20276c](https://github.com/MoSattler/ipabs/commit/a20276caba423143658732ac9e47a0f60ec6cd50))
+
+## [0.3.0](https://github.com/MoSattler/ipabs/compare/v0.2.0...v0.3.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* Navidrome needs version 0.65 or later. Servers connected with an earlier version have to be signed in to again.
+
+### Features
+
+* show each album's, book's and show's cover in the lists ([f5732b6](https://github.com/MoSattler/ipabs/commit/f5732b69c9d6fa5c4e0ddc3b0453937e89429566))
+* show each album's, book's and show's cover in the lists ([dbcad10](https://github.com/MoSattler/ipabs/commit/dbcad100f79256f54736d94c77949167db2d297d))
+* sign in to Audiobookshelf with SSO, and never keep passwords ([1477868](https://github.com/MoSattler/ipabs/commit/1477868351005d5bbf7516542e0c1d56e2cb4d68))
+
+
+### Bug Fixes
+
+* count a sync as finished only once its data is on the iPod ([31e3b52](https://github.com/MoSattler/ipabs/commit/31e3b5264f663536604d567a4632b13d82835a1d))
+* count a sync as finished only once its data is on the iPod ([31bfb40](https://github.com/MoSattler/ipabs/commit/31bfb40d560d68380ff84fa367f3f1bda27b8feb))
+
+## [0.2.0](https://github.com/MoSattler/ipabs/compare/v0.1.0...v0.2.0) (2026-11-30)
+
+
+### Features
+
+* connect Audiobookshelf and Navidrome servers as plugins ([f698a2f](https://github.com/MoSattler/ipabs/commit/f698a2fffbb9ff6cde62b20aaae26d4ef17c4fe2))
+
+
+### Bug Fixes
+
+* build libgpod on Macs whose perl comes from Homebrew ([1e33f6a](https://github.com/MoSattler/ipabs/commit/1e33f6a64796e27a9479c3a938490e5ece013a9f))
+* build libgpod on Macs whose perl comes from Homebrew ([7688cbc](https://github.com/MoSattler/ipabs/commit/7688cbc186a2d1dfa8894fcdd4e8fc3168d91814))
+* drop the Mac-formatted note from the Device card ([c2f35ba](https://github.com/MoSattler/ipabs/commit/c2f35ba8603383f0e4ba0ba790465283e7cfa6c0))
+* drop the Mac-formatted note from the Device card ([3409b3f](https://github.com/MoSattler/ipabs/commit/3409b3fd7459509e82bb418dc083f79c69bccd66))

@@ -1,0 +1,129 @@
+name: Release
+
+# Versions come from the commit messages on main (Conventional Commits),
+# through release-please.
+#
+#   Push to main         opens or updates the release PR: next version, changelog
+#   Release PR merged    tags the version and publishes the GitHub release, then
+#                        builds the macOS app and attaches it, with notes on
+#                        installing it
+#   Manual run           a test build, kept on the run
+#   PR touching the app  the tests, and the same build, as a check
+#
+# The build lives in this workflow because a tag created by a workflow does not
+# start another one.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - core/**
+      - mac/**
+
+# A newer push to a PR replaces its build. Runs on main never replace each other.
+concurrency:
+  group: release-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  release-please:
+    name: Release PR
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+
+  build:
+    name: Build (macOS arm64)
+    needs: release-please
+    # Pushes to main build only when they released a version.
+    if: ${{ !cancelled() && (needs.release-please.result == 'skipped' || needs.release-please.outputs.release_created == 'true') }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # What core/scripts/build-libgpod.sh builds against (Homebrew has no libgpod), and
+      # ffmpeg for the tests.
+      - name: Install dependencies
+        run: brew install glib gdk-pixbuf libplist libxml2 sqlite intltool pkgconf ffmpeg
+
+      - name: Test
+        run: make -C core test
+
+      - name: Build
+        run: |
+          make -C mac dmg
+          mkdir artifacts
+          cp mac/build/ipabs.dmg artifacts/macos-arm64-ipabs.dmg
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ipabs-macos-arm64
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Attach installers
+    needs: [release-please, build]
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      # release-please has already published the release with its changelog.
+      - name: Attach the installers to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          ls -l artifacts
+          gh release upload "$TAG" artifacts/* --clobber
+          gh release edit "$TAG" --title "ipabs $TAG"
+
+  # Puts .github/release-notes.md, how to install each download, under the
+  # changelog in the release's notes.
+  notes:
+    name: Add install notes
+    needs: [release-please, publish]
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/release-notes.md
+          sparse-checkout-cone-mode: false
+
+      - name: Add them to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          gh release view "$TAG" --json body --jq .body > notes.md
+          # Nothing to add when the workflow is re-run for the same release.
+          if grep -qx '## Install' notes.md; then exit 0; fi
+          { echo; sed "s/@TAG@/$TAG/g" .github/release-notes.md; } >> notes.md
+          gh release edit "$TAG" --notes-file notes.md

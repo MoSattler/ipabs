@@ -1,0 +1,9 @@
+.DS_Store
+.claude/worktrees/
+# Swift builds, the app and its disk image
+.build/
+mac/build/
+# libgpod, built for macOS by core/scripts/build-libgpod.sh
+core/.deps/
+# Notes and screenshots of other apps, kept out of the repo
+research/
