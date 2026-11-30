@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { api } from "../api";
+import { Cover } from "../components/Cover";
 import { Icon } from "../components/Icon";
 import { formatBytes, formatLength, plural, tileColour } from "../format";
 import { go, useApp } from "../state/store";
@@ -158,9 +159,7 @@ export function MusicView() {
 									onChange={(e) => api.setAlbumsWanted({ ids: [album.id], wanted: e.target.checked })}
 									style={{ width: 18, height: 18, accentColor: "var(--accent)" }}
 								/>
-								<span className="tile" aria-hidden="true" style={{ background: tileColour(album.title) }}>
-									{album.title}
-								</span>
+								<Cover kind="album" id={album.id} title={album.title} />
 								<span className="grow">
 									<span className="title">{album.title}</span>
 									<span className="small muted">

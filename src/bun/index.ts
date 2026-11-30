@@ -72,6 +72,7 @@ const rpc = BrowserView.defineRPC<AppRPC>({
 			setAlbumsWanted: ({ ids, wanted }) => app.setAlbumsWanted(ids, wanted),
 			setPlaylistWanted: ({ id, wanted }) => app.setPlaylistWanted(id, wanted),
 			setBookWanted: ({ id, wanted }) => app.setBookWanted(id, wanted),
+			getCover: ({ kind, id }) => app.cover(kind, id),
 			searchPodcasts: ({ term }) => app.search(term),
 			followShow: ({ feedUrl }) => app.follow(feedUrl),
 			unfollowShow: ({ id }) => app.unfollow(id),

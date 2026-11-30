@@ -10,12 +10,13 @@ import { MusicLibrary } from "./library/music";
 import { PLUGINS } from "./plugins";
 import { PluginHost } from "./plugins/host";
 import { Keychain, type SecretStore } from "./plugins/secrets";
-import type { PluginDefinition, PluginSettings, SourceItem } from "./plugins/source";
+import type { CoverItem, PluginDefinition, PluginSettings, SourceItem } from "./plugins/source";
 import { parseOpml, searchPodcasts } from "./podcasts/feeds";
 import { defaultRule, type ShowRule, wantedEpisodeIds } from "./podcasts/rules";
 import { PodcastStore, type StoredShow } from "./podcasts/store";
 import { SettingsFile } from "./settings";
 import { getState, patchState, toast } from "./state";
+import { thumbnail } from "./sync/artwork";
 import { Converter } from "./sync/convert";
 import { capsFor } from "./sync/formats";
 import { deviceSpot, listeningChanges, type Spot } from "./sync/listening";
@@ -51,6 +52,20 @@ function aboutItem(item: SourceItem) {
 	if (item.kind === "audiobook") return { key: item.book.key, title: item.book.title, source: item.book.source };
 	if (item.kind === "podcast") return { key: `episode:${item.episode.id}`, title: item.episode.title, source: item.show.source };
 	return { key: item.track.key, title: item.track.title, source: item.track.source };
+}
+
+/** The album, book or show the UI asks a cover for, by its id there, and its source's id. */
+function coverItem(library: Library, kind: "album" | "book" | "show", id: string): { item: CoverItem; source: string } | null {
+	if (kind === "album") {
+		const track = library.tracks.find((t) => t.albumId === id);
+		return track ? { item: { kind: "music", track }, source: track.source } : null;
+	}
+	if (kind === "book") {
+		const book = library.books.find((b) => b.id === id);
+		return book ? { item: { kind: "audiobook", book }, source: book.source } : null;
+	}
+	const show = library.shows.find((s) => s.id === id);
+	return show ? { item: { kind: "podcast", show }, source: show.source } : null;
 }
 
 /** Everything the app does, apart from the window. index.ts connects it to the webview. */
@@ -190,6 +205,32 @@ export class App {
 		else set.delete(id);
 		this.settings.update({ wantedBooks: [...set] });
 		this.publish();
+	}
+
+	// --- Covers -----------------------------------------------------------------
+
+	/** Covers as their sources deliver them: the sync puts them on the iPod, and the lists show them small. */
+	private get artDir() {
+		return join(this.paths.cacheDir, "art");
+	}
+
+	/**
+	 * An album's, book's or show's cover from its source, as a small JPEG's
+	 * data URL, or null when it has none. Each thumbnail is made once and kept.
+	 */
+	async cover(kind: "album" | "book" | "show", id: string): Promise<string | null> {
+		const found = coverItem(this.library(), kind, id);
+		const source = found && this.plugins.sourceOf(found.source);
+		if (!found || !source || !this.paths.ffmpeg) return null;
+		try {
+			const art = await source.artwork(found.item, this.artDir);
+			if (!art) return null;
+			const file = await thumbnail(this.paths.ffmpeg, art, join(this.paths.cacheDir, "thumbnails"));
+			return `data:image/jpeg;base64,${readFileSync(file).toString("base64")}`;
+		} catch {
+			// A cover ffmpeg can't read: the list shows the tile, as for an item without one.
+			return null;
+		}
 	}
 
 	// --- Podcasts -------------------------------------------------------------
@@ -442,7 +483,7 @@ export class App {
 				helper: this.helper,
 				converter: this.converter,
 				sourceOf: (id) => this.plugins.sourceOf(id),
-				artDir: join(this.paths.cacheDir, "art"),
+				artDir: this.artDir,
 				planPath: join(this.paths.cacheDir, "sync-plan.json"),
 				mountpoint: device.mountpoint,
 				freeBytes: device.info.freeBytes ?? 0,
@@ -623,7 +664,6 @@ export class App {
 				title: show.title,
 				author: show.author,
 				feedUrl: show.feedUrl,
-				artworkUrl: show.artworkUrl,
 				keep: rule.keep,
 				removePlayed: rule.removePlayed,
 				episodes,

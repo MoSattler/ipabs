@@ -96,7 +96,6 @@ export type Show = {
 	title: string;
 	author: string;
 	feedUrl: string;
-	artworkUrl: string | null;
 	keep: KeepRule;
 	removePlayed: boolean;
 	episodes: Episode[];

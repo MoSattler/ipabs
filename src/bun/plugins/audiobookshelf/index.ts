@@ -10,7 +10,7 @@ import { readJson, writeJson } from "../../json-file";
 import type { LibraryBook } from "../../library/audiobooks";
 import type { StoredEpisode, StoredShow } from "../../podcasts/store";
 import type { Library } from "../../sync/planner";
-import type { Listening, PluginContext, PluginDefinition, Source, SourceItem } from "../source";
+import type { CoverItem, Listening, PluginContext, PluginDefinition, Source, SourceItem } from "../source";
 import { AbsClient, type AbsItem, type AbsMedia, type AbsProgress } from "./client";
 
 export const AUDIOBOOKSHELF = "audiobookshelf";
@@ -222,12 +222,13 @@ class AudiobookshelfSource implements Source {
 		return paths;
 	}
 
-	async artwork(item: SourceItem, artDir: string): Promise<string | null> {
+	/** The cover the server has for a book or a show: its library item's. A show's id is its item's, after "abs-". */
+	async artwork(item: CoverItem, artDir: string): Promise<string | null> {
 		const target =
 			item.kind === "audiobook"
 				? { itemId: item.book.path, name: `abs-${item.book.path}-${item.book.signature}.jpg` }
 				: item.kind === "podcast"
-					? { itemId: this.episodeFiles.get(item.episode.id)?.itemId, name: `abs-show-${item.show.id}.jpg` }
+					? { itemId: item.show.id.slice("abs-".length), name: `abs-show-${item.show.id}.jpg` }
 					: null;
 		if (!target?.itemId) return null;
 		const path = join(artDir, target.name);

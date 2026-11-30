@@ -19,7 +19,8 @@ export async function download(url: string, path: string, headers: Record<string
 		clearTimeout(timer);
 		timer = setTimeout(() => controller.abort(), STALL_TIMEOUT_MS);
 	};
-	const temp = `${path}.part`;
+	// A temp file of its own, so two downloads of one file at once can't mix.
+	const temp = `${path}.${crypto.randomUUID()}.part`;
 	try {
 		const response = await fetch(url, { headers: { "User-Agent": USER_AGENT, ...headers }, signal: controller.signal });
 		if (!response.ok || !response.body) throw new Error(`The download answered ${response.status}.`);
