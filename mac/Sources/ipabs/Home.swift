@@ -21,6 +21,8 @@ struct Popover: View {
 		.frame(width: 360)
 		.background(Palette.panel)
 		.foregroundStyle(Palette.ink)
+		.clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+		.overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.ink.opacity(0.14)))
 		.environment(\.colorScheme, .light)
 	}
 
