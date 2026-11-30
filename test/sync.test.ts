@@ -84,6 +84,7 @@ describe.skipIf(!ready)("sync to a stand-in iPod", () => {
 		const presence = locate(list.tracks, record, library());
 		const plan = planSync(library(), wants(), presence, capsFor("Video (1st Gen.)"));
 		const info = await helper.info(ipod);
+		const phases: string[] = [];
 		const outcome = await runSync(plan, {
 			helper,
 			converter,
@@ -93,9 +94,9 @@ describe.skipIf(!ready)("sync to a stand-in iPod", () => {
 			mountpoint: ipod,
 			freeBytes: info.freeBytes ?? 0,
 			record,
-			onProgress: () => {},
+			onProgress: (progress) => phases.push(progress.phase),
 		});
-		return { plan, outcome, list: await helper.list(ipod) };
+		return { plan, outcome, phases, list: await helper.list(ipod) };
 	};
 
 	test("scans the album and the book", () => {
@@ -107,9 +108,12 @@ describe.skipIf(!ready)("sync to a stand-in iPod", () => {
 	test("adds picked music and books, converting FLAC and merging the book", async () => {
 		wanted.albums.add(music.all()[0].albumId);
 		wanted.books.add(books.all()[0].id);
-		const { plan, outcome, list } = await sync();
+		const { plan, outcome, phases, list } = await sync();
 		expect(plan.adds).toHaveLength(3);
 		expect(outcome.failed).toBe(0);
+		// It isn't over when the copies are: last comes waiting for the iPod to take everything.
+		expect(phases).toContain("copying");
+		expect(phases.at(-1)).toBe("writing");
 
 		const two = list.tracks.find((track) => track.title === "Two")!;
 		expect(two.filetype).toBe("Apple Lossless audio file");

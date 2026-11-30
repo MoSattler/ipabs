@@ -1,4 +1,4 @@
-import type { Kind, PlanAdd } from "../../shared/model";
+import type { Kind, PlanAdd, SyncProgress } from "../../shared/model";
 import { api } from "../api";
 import { Icon } from "../components/Icon";
 import { formatBytes, plural } from "../format";
@@ -24,22 +24,31 @@ function KindIcon({ kind }: { kind: Kind }) {
 
 const TRANSFORM_PILL: Partial<Record<PlanAdd["transform"], string>> = { convert: "Convert", merge: "Merge" };
 
+const PHASE_LABEL: Record<SyncProgress["phase"], string> = {
+	downloading: "Downloading",
+	converting: "Getting files ready",
+	copying: "Copying to the iPod",
+	writing: "Writing to the iPod",
+	done: "Sync finished",
+	failed: "Sync failed",
+};
+
 function Progress() {
 	const sync = useApp((s) => s.sync)!;
 	const running = sync.phase !== "done" && sync.phase !== "failed";
 	const pct = sync.total ? Math.round((sync.done / sync.total) * 100) : 0;
-	const label = { downloading: "Downloading", converting: "Getting files ready", writing: "Writing to the iPod", done: "Sync finished", failed: "Sync failed" }[sync.phase];
 	return (
 		<section className={sync.phase === "failed" ? "callout" : "card"} aria-live="polite" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-			<h2 style={{ fontSize: 16 }}>{label}</h2>
+			<h2 style={{ fontSize: 16 }}>{PHASE_LABEL[sync.phase]}</h2>
 			{running && (
 				<>
 					<div className="progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Sync progress">
 						<span style={{ width: `${pct}%` }} />
 					</div>
 					<p className="small muted" style={{ margin: 0 }}>
-						{sync.current ? `${sync.current} · ` : ""}
-						{sync.done} of {sync.total}
+						{sync.phase === "writing"
+							? "Keep the iPod connected until this finishes."
+							: `${sync.current ? `${sync.current} · ` : ""}${sync.done} of ${sync.total}`}
 					</p>
 				</>
 			)}
@@ -50,6 +59,14 @@ function Progress() {
 						<li key={line}>{line}</li>
 					))}
 				</ul>
+			)}
+			{sync.phase === "done" && (
+				<div className="row" style={{ justifyContent: "space-between" }}>
+					<span>Eject the iPod before you unplug it.</span>
+					<button type="button" className="btn small" onClick={() => api.ejectDevice({})}>
+						<Icon name="eject" stroke={2} /> Eject
+					</button>
+				</div>
 			)}
 		</section>
 	);

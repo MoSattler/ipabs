@@ -4,23 +4,30 @@
  *   ipod-helper info  <mountpoint>
  *   ipod-helper list  <mountpoint>
  *   ipod-helper apply <mountpoint> <plan.json>
+ *   ipod-helper flush <mountpoint>
  *
  * Each command prints one JSON object on stdout and exits 0, or prints
  * {"error": "..."} and exits 1. `apply` also writes progress to stderr, one
- * JSON object per line: {"done": 3, "total": 10, "title": "..."}.
+ * JSON object per line: {"stage": "copying", "done": 3, "total": 10,
+ * "title": "..."} while it copies, then {"stage": "writing", ...} while it
+ * writes the database and waits for the iPod to take everything.
  *
  * `apply` changes the database in memory and writes it once, at the end, so
  * an interrupted run never leaves a half-written database. Tracks are named
  * by their dbid, which stays the same across writes; libgpod renumbers the
- * short track ids every time it writes.
+ * short track ids every time it writes. It returns only once what it wrote
+ * is on the iPod; `flush` does the same for files the app writes itself.
  */
+#define _GNU_SOURCE /* syncfs, on Linux */
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <glib.h>
 #include <glib/gstdio.h>
@@ -328,6 +335,64 @@ static int cmd_list(const gchar *mountpoint)
 	return 0;
 }
 
+/* --- Flushing ------------------------------------------------------------ */
+
+/*
+ * A write returns once the computer has the data, which can be long before a
+ * slow iPod has it. Until then a stall or an unplugged cable loses it, however
+ * finished the sync looks. These wait for the iPod itself, and return 0 or an
+ * errno value.
+ */
+
+/* Waits until a file's contents are on the iPod. */
+static int flush_file(const gchar *path)
+{
+	int fd = g_open(path, O_RDONLY, 0);
+	if (fd < 0) return errno;
+	int status = fsync(fd) == 0 ? 0 : errno;
+	close(fd);
+	return status;
+}
+
+/*
+ * Waits until everything written to the iPod's volume is on it, folder
+ * changes included, and has the drive write out its own cache too.
+ */
+static int flush_volume(const gchar *mountpoint)
+{
+#ifdef __APPLE__
+	/* Syncs every file on the volume and waits, then flushes the drive (F_FULLFSYNC). */
+	return sync_volume_np(mountpoint, SYNC_VOLUME_FULLSYNC | SYNC_VOLUME_WAIT);
+#else
+	int fd = open(mountpoint, O_RDONLY | O_DIRECTORY);
+	if (fd < 0) return errno;
+	/* syncfs writes out the volume; fsync on it then flushes the drive's cache. */
+	int status = syncfs(fd) == 0 && fsync(fd) == 0 ? 0 : errno;
+	close(fd);
+	return status;
+#endif
+}
+
+static gchar *flush_failure(int status)
+{
+	return g_strdup_printf("Couldn't finish writing to the iPod: %s", g_strerror(status));
+}
+
+static int cmd_flush(const gchar *mountpoint)
+{
+	int status = flush_volume(mountpoint);
+	if (status != 0) {
+		gchar *message = flush_failure(status);
+		int result = fail(message);
+		g_free(message);
+		return result;
+	}
+	cJSON *json = cJSON_CreateObject();
+	cJSON_AddBoolToObject(json, "ok", TRUE);
+	print_json(json);
+	return 0;
+}
+
 /* --- Applying a plan ----------------------------------------------------- */
 
 static Itdb_Track *track_by_dbid(Itdb_iTunesDB *db, const char *dbid_text)
@@ -393,9 +458,10 @@ static gboolean inside_music_dir(const gchar *mountpoint, const gchar *path)
 	return inside;
 }
 
-static void progress(int done, int total, const char *title)
+static void progress(const char *stage, int done, int total, const char *title)
 {
 	cJSON *json = cJSON_CreateObject();
+	cJSON_AddStringToObject(json, "stage", stage);
 	cJSON_AddNumberToObject(json, "done", done);
 	cJSON_AddNumberToObject(json, "total", total);
 	add_string(json, "title", title);
@@ -477,6 +543,24 @@ static Itdb_Track *new_track(const cJSON *spec)
 	return track;
 }
 
+/*
+ * Writes the database once every file it names is on the iPod, and returns
+ * once the database is too. Returns why that failed, or NULL.
+ */
+static gchar *write_database(Itdb_iTunesDB *db, const gchar *mountpoint)
+{
+	int status = flush_volume(mountpoint);
+	if (status != 0) return flush_failure(status);
+	GError *error = NULL;
+	if (!itdb_write(db, &error)) {
+		gchar *message = g_strdup_printf("Couldn't save the iPod's database: %s", error ? error->message : "unknown error");
+		if (error) g_error_free(error);
+		return message;
+	}
+	status = flush_volume(mountpoint);
+	return status != 0 ? flush_failure(status) : NULL;
+}
+
 static int cmd_apply(const gchar *mountpoint, const gchar *plan_path)
 {
 	gchar *plan_text = NULL;
@@ -526,7 +610,7 @@ static int cmd_apply(const gchar *mountpoint, const gchar *plan_path)
 		if (!track) {
 			add_failure(failed, "dbid", item, "This track isn't on the iPod any more.");
 		} else {
-			progress(done, total, track->title);
+			progress("copying", done, total, track->title);
 			gchar *file = itdb_filename_on_ipod(track);
 			detach_track(db, track);
 			if (file && inside_music_dir(mountpoint, file)) g_unlink(file);
@@ -556,7 +640,7 @@ static int cmd_apply(const gchar *mountpoint, const gchar *plan_path)
 		const char *file = get_string(item, "file");
 		const char *title = get_string(item, "title");
 		cJSON *index_json = cJSON_CreateNumber(index);
-		progress(done, total, title);
+		progress("copying", done, total, title);
 
 		struct stat st;
 		if (!file || g_stat(file, &st) != 0) {
@@ -580,15 +664,22 @@ static int cmd_apply(const gchar *mountpoint, const gchar *plan_path)
 			if (artwork && supports_artwork) itdb_track_set_thumbnails(track, artwork);
 
 			GError *copy_error = NULL;
-			if (itdb_cp_track_to_ipod(track, file, &copy_error)) {
+			gboolean copied = itdb_cp_track_to_ipod(track, file, &copy_error);
+			gchar *path = copied ? itdb_filename_on_ipod(track) : NULL;
+			/* The next file starts once this one is on the iPod, so progress keeps pace with the iPod. */
+			int status = path ? flush_file(path) : 0;
+			if (status != 0) {
+				copied = FALSE;
+				g_set_error(&copy_error, G_FILE_ERROR, g_file_error_from_errno(status),
+					"It didn't finish writing to the iPod: %s", g_strerror(status));
+			}
+			if (copied) {
 				cJSON *a = cJSON_CreateObject();
 				cJSON_AddNumberToObject(a, "index", index);
 				gchar *dbid = dbid_string(track->dbid);
 				cJSON_AddStringToObject(a, "dbid", dbid);
 				g_free(dbid);
-				gchar *path = itdb_filename_on_ipod(track);
 				add_string(a, "path", path);
-				g_free(path);
 				cJSON_AddItemToArray(added, a);
 				added_tracks[index] = track;
 			} else {
@@ -597,12 +688,16 @@ static int cmd_apply(const gchar *mountpoint, const gchar *plan_path)
 				add_failure(failed, "index", index_json, copy_error ? copy_error->message : "Copying failed.");
 				if (copy_error) g_error_free(copy_error);
 				detach_track(db, track);
+				/* A copy the iPod didn't take only uses up space. */
+				if (path && inside_music_dir(mountpoint, path)) g_unlink(path);
 				if (full) {
+					g_free(path);
 					cJSON_AddBoolToObject(result, "full", TRUE);
 					cJSON_Delete(index_json);
 					break;
 				}
 			}
+			g_free(path);
 		}
 		cJSON_Delete(index_json);
 		done++;
@@ -641,22 +736,15 @@ static int cmd_apply(const gchar *mountpoint, const gchar *plan_path)
 	}
 	g_free(added_tracks);
 
-	progress(done, total, NULL);
-	if (!itdb_write(db, &error)) {
-		gchar *message = g_strdup_printf("Couldn't save the iPod's database: %s", error ? error->message : "unknown error");
-		cJSON_AddStringToObject(result, "error", message);
-		g_free(message);
-		if (error) g_error_free(error);
-		itdb_free(db);
-		cJSON_Delete(plan);
-		print_json(result);
-		return 1;
-	}
-
+	progress("writing", done, total, NULL);
+	gchar *message = write_database(db, mountpoint);
+	int status = message ? 1 : 0;
+	if (message) cJSON_AddStringToObject(result, "error", message);
+	g_free(message);
 	itdb_free(db);
 	cJSON_Delete(plan);
 	print_json(result);
-	return 0;
+	return status;
 }
 
 /* Sets up an empty iPod database in a folder, for tests: a stand-in iPod without the hardware. */
@@ -676,9 +764,10 @@ int main(int argc, char **argv)
 	if (argc >= 3 && strcmp(argv[1], "info") == 0) return cmd_info(argv[2]);
 	if (argc >= 3 && strcmp(argv[1], "list") == 0) return cmd_list(argv[2]);
 	if (argc >= 4 && strcmp(argv[1], "apply") == 0) return cmd_apply(argv[2], argv[3]);
+	if (argc >= 3 && strcmp(argv[1], "flush") == 0) return cmd_flush(argv[2]);
 	if (argc >= 4 && strcmp(argv[1], "init") == 0) return cmd_init(argv[2], argv[3]);
 	fprintf(stderr,
-		"usage: ipod-helper info|list <mountpoint>\n"
+		"usage: ipod-helper info|list|flush <mountpoint>\n"
 		"       ipod-helper apply <mountpoint> <plan.json>\n"
 		"       ipod-helper init <folder> <model number>   (sets up a stand-in iPod for tests)\n");
 	return 2;
