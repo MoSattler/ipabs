@@ -2,17 +2,51 @@ import AppKit
 import AuthenticationServices
 import IpabsCore
 import ServiceManagement
+import UniformTypeIdentifiers
 
 extension AppPaths {
 	/// Release builds keep their files apart from development builds.
 	static let app: AppPaths = {
 		let name = Bundle.main.bundleIdentifier == "com.mosattler.ipabs" ? "ipabs" : "ipabs-dev"
 		let files = FileManager.default
+		let library = files.urls(for: .libraryDirectory, in: .userDomainMask)[0]
 		return AppPaths(
 			data: files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(name),
-			cache: files.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
+			cache: files.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent(name),
+			logs: library.appendingPathComponent("Logs").appendingPathComponent(name)
 		)
 	}()
+}
+
+enum AppInfo {
+	/// "0.4.0", or "0.4.0 (dev)" for a development build.
+	static var version: String {
+		guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else { return "dev" }
+		return Bundle.main.bundleIdentifier == "com.mosattler.ipabs" ? version : "\(version) (dev)"
+	}
+
+	/// "macOS 26.6.2".
+	static var system: String {
+		let version = ProcessInfo.processInfo.operatingSystemVersion
+		return "macOS \(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
+	}
+}
+
+/// Saves the activity log as one text file, with what it ran on, where the user picks.
+@MainActor
+enum LogExport {
+	/// False when the user cancelled.
+	static func run(_ engine: Engine) throws -> Bool {
+		let panel = NSSavePanel()
+		panel.nameFieldStringValue = "ipabs-log-\(Date().formatted(.iso8601.year().month().day())).txt"
+		panel.allowedContentTypes = [.plainText]
+		NSApp.activate(ignoringOtherApps: true)
+		guard panel.runModal() == .OK, let url = panel.url else { return false }
+		let header = "ipabs \(AppInfo.version), \(AppInfo.system)\nSettings: \(engine.settings.summary)\n\n"
+		try (header + engine.log.contents()).write(to: url, atomically: true, encoding: .utf8)
+		NSWorkspace.shared.activateFileViewerSelecting([url])
+		return true
+	}
 }
 
 /// Sign-ins, in the login keychain. Each build keeps its own, by bundle id.

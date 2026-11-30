@@ -151,3 +151,26 @@ private var musicFromFolders: Settings {
 	let later = Plays.new(library, presence, sent: ["1": 4]) { _ in true }
 	#expect(later.plays.map(\.count) == [2])
 }
+
+@Test func theLogKeepsWhatHappenedAndRollsOver() throws {
+	let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ipabs-log-\(UUID().uuidString)")
+	defer { try? FileManager.default.removeItem(at: folder) }
+	let log = ActivityLog(folder: folder, limit: 200)
+	for index in 1...20 { log.write("line \(index)") }
+	let text = log.contents()
+	// Each line is about 35 bytes, so the file rolled over more than once: the oldest are gone, the newest kept, in order.
+	#expect(!text.contains("line 1\n"))
+	#expect(text.contains("line 20\n"))
+	let numbers = text.split(separator: "\n").compactMap { Int($0.split(separator: " ").last ?? "") }
+	#expect(numbers == numbers.sorted())
+	#expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("ipabs.log.1").path))
+}
+
+@Test func theSettingsSummaryNamesEachKindsSource() {
+	var settings = Settings()
+	settings.musicSource = .navidrome
+	settings.musicRule = .playlists
+	settings.musicPlaylists = ["a", "b"]
+	settings.podcastSource = .off
+	#expect(settings.summary == "music: navidrome, playlists (2); audiobooks: not set up; podcasts: off; sync when plugged in: on; eject when done: on")
+}

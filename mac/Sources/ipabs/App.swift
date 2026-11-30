@@ -10,6 +10,7 @@ struct IpabsApp: App {
 	init() {
 		let engine = Engine(paths: .app, secrets: Keychain.app, volumes: ["/Volumes"]) { try await Disks.eject($0) }
 		_engine = State(initialValue: engine)
+		engine.log.write("ipabs \(AppInfo.version) started, \(AppInfo.system)")
 		Disks.watch { Task { await engine.volumesChanged() } }
 		Task { await engine.start() }
 		#if DEBUG

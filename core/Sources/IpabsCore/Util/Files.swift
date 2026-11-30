@@ -37,9 +37,12 @@ public struct AppPaths: Sendable {
 	public let data: URL
 	/// What can: downloads, conversions, listings, covers.
 	public let cache: URL
+	/// The activity log.
+	public let logs: URL
 
-	public init(data: URL, cache: URL) {
+	public init(data: URL, cache: URL, logs: URL? = nil) {
 		self.data = data
 		self.cache = cache
+		self.logs = logs ?? cache.appendingPathComponent("logs")
 	}
 }

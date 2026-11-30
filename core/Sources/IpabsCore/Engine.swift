@@ -86,6 +86,8 @@ public final class Engine {
 	/// What each source has, for the settings, even when it can't be asked right now.
 	public private(set) var listings: [SourceName: Catalog] = [:]
 	public private(set) var tools = Tools(ffmpeg: nil, ffprobe: nil, audioToolbox: false)
+	/// What the app did, for a problem report.
+	public let log: ActivityLog
 
 	private let paths: AppPaths
 	private let secrets: SecretStore
@@ -108,6 +110,7 @@ public final class Engine {
 		self.secrets = secrets
 		self.volumes = volumes
 		ejectVolume = eject
+		log = ActivityLog(folder: paths.logs)
 		settings = JSONFile.read(Settings.self, from: paths.data.appendingPathComponent("settings.json")) ?? Settings()
 	}
 
@@ -136,6 +139,8 @@ public final class Engine {
 
 	public func start() async {
 		tools = await Tools.find()
+		log.write("ffmpeg: \(tools.ffmpeg ?? "not found")\(tools.audioToolbox ? ", with Apple's AAC encoder" : "")")
+		log.write("Settings: \(settings.summary)")
 		sources[.musicFolders] = MusicFolders(folders: settings.musicFolders, cacheURL: paths.cache.appendingPathComponent("music.json"), tools: tools)
 		sources[.audiobookFolders] = AudiobookFolders(
 			folders: settings.audiobookFolders,
@@ -168,6 +173,7 @@ public final class Engine {
 		if let dismissed, !mounts.contains(where: { $0.mountpoint == dismissed }) { self.dismissed = nil }
 		if let ipod, mounts.contains(where: { $0.mountpoint == ipod.info.mountpoint }) { return }
 		if ipod != nil || failure != nil {
+			if let ipod { log.write("\(ipod.info.name) is gone") }
 			ipod = nil
 			held = nil
 			failure = nil
@@ -178,17 +184,29 @@ public final class Engine {
 
 	private func load(_ mountpoint: String) async {
 		activity = .reading
+		log.write("Reading the iPod at \(mountpoint)")
 		async let asked: Void = ask(nil)
 		do {
-			ipod = try await read(mountpoint)
+			let ipod = try await read(mountpoint)
+			self.ipod = ipod
+			let info = ipod.info
+			log.write("Read \(info.name): \(info.modelName ?? "unknown model") (\(info.modelNumber ?? "?"), \(info.generation ?? "unknown generation")), \(ipod.tracks.count) tracks, \(ipod.record.items.count) of them ipabs's, \(formatBytes(info.freeBytes)) free\(ipod.isNew ? ", new" : "")")
+			if let blocker = info.writeBlocker { log.write("Can't sync it: \(blocker)") }
 		} catch {
 			failure = "Couldn't read the iPod: \(error.localizedDescription)"
+			log.write(failure!)
 		}
 		await asked
 		activity = .idle
 		relocate()
 		if let ipod, ipod.record.autoSync == true, settings.syncWhenPluggedIn, ipod.info.writeBlocker == nil {
-			if plan.removes.count > Self.holdAbove { held = plan.removes.count } else { await sync() }
+			if plan.removes.count > Self.holdAbove {
+				held = plan.removes.count
+				log.write("Waiting for you: the sync would take \(plan.removes.count) tracks off")
+			} else {
+				log.write("Syncing it, as it's plugged in")
+				await sync()
+			}
 		}
 		await catchUpOnVolumes()
 	}
@@ -218,6 +236,7 @@ public final class Engine {
 		guard var ipod, activity == .idle else { return }
 		ipod.record.autoSync = syncWhenPluggedIn
 		self.ipod = ipod
+		log.write("\(ipod.info.name) is set up to sync \(syncWhenPluggedIn ? "whenever it's plugged in" : "when asked")")
 		let record = ipod.record
 		let mountpoint = ipod.info.mountpoint
 		try? await IpodQueue.run { try record.write(mountpoint) }
@@ -227,6 +246,7 @@ public final class Engine {
 	/// "Not this iPod": it's left alone until it's unplugged. Another plugged-in iPod takes its place.
 	public func dismissIpod() async {
 		guard let ipod, activity == .idle else { return }
+		log.write("Leaving \(ipod.info.name) alone until it's unplugged")
 		dismissed = ipod.info.mountpoint
 		self.ipod = nil
 		held = nil
@@ -239,12 +259,14 @@ public final class Engine {
 		guard let ipod, activity == .idle else { return }
 		do {
 			try await ejectVolume(ipod.info.mountpoint)
+			log.write("Ejected \(ipod.info.name)")
 			self.ipod = nil
 			held = nil
 			failure = nil
 			relocate()
 		} catch {
 			failure = "Couldn't eject the iPod: \(error.localizedDescription)"
+			log.write(failure!)
 		}
 	}
 
@@ -260,16 +282,17 @@ public final class Engine {
 	private func ask(_ only: Set<SourceName>?) async {
 		let names = Set(Kind.allCases.compactMap(settings.source(for:))).filter { only?.contains($0) ?? true }
 		let asked = names.compactMap { name in sources[name].map { (name, $0) } }
-		await withTaskGroup(of: (SourceName, String?).self) { group in
+		// What went wrong, as the app shows it and in full for the log.
+		await withTaskGroup(of: (SourceName, (shown: String, full: String)?).self) { group in
 			for (name, source) in asked {
 				group.addTask {
 					do {
 						try await source.refresh()
 						return (name, nil)
-					} catch is Unreachable {
-						return (name, "Can't reach \(name.title)")
+					} catch let error as Unreachable {
+						return (name, ("Can't reach \(name.title)", error.localizedDescription))
 					} catch {
-						return (name, error.localizedDescription)
+						return (name, (error.localizedDescription, error.localizedDescription))
 					}
 				}
 			}
@@ -277,8 +300,15 @@ public final class Engine {
 				guard let source = sources[name] else { continue }
 				let catalog = await source.catalog()
 				listings[name] = catalog
-				sourceErrors[name] = error
+				sourceErrors[name] = error?.shown
 				catalogs[name] = error == nil ? catalog : nil
+				if let error {
+					log.write("\(name.rawValue): \(error.full)")
+				} else {
+					let counts = [(catalog.tracks.count, "tracks"), (catalog.playlists.count, "playlists"), (catalog.books.count, "books"), (catalog.shows.count, "shows")]
+						.filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+					log.write("\(name.rawValue): \(counts.isEmpty ? "nothing" : counts.joined(separator: ", "))")
+				}
 			}
 		}
 	}
@@ -294,6 +324,7 @@ public final class Engine {
 		try secrets.set(apiKey, for: SourceName.navidrome.rawValue)
 		settings.navidrome = ServerAccount(url: client.address.absoluteString, username: username)
 		save()
+		log.write("Signed in to Navidrome at \(client.host) as \(username)")
 		sources[.navidrome] = NavidromeSource(client: client, cacheDir: cacheDir(.navidrome))
 		await ask([.navidrome])
 		relocate()
@@ -317,6 +348,7 @@ public final class Engine {
 		let client = try useAudiobookshelf(url: url, session: session)
 		settings.audiobookshelf = ServerAccount(url: client.address.absoluteString, username: username)
 		save()
+		log.write("Signed in to Audiobookshelf at \(client.host) as \(username)")
 		await ask([.audiobookshelf])
 		relocate()
 	}
@@ -347,6 +379,7 @@ public final class Engine {
 		case .musicFolders, .audiobookFolders: break
 		}
 		save()
+		log.write("Signed out of \(name.title)")
 		try? FileManager.default.removeItem(at: cacheDir(name))
 		relocate()
 	}
@@ -359,6 +392,7 @@ public final class Engine {
 		change(&settings)
 		guard settings != before else { return }
 		save()
+		if settings.summary != before.summary { log.write("Settings: \(settings.summary)") }
 		var stale = Set<SourceName>()
 		if settings.musicFolders != before.musicFolders, let source = sources[.musicFolders] as? MusicFolders {
 			await source.setFolders(settings.musicFolders)
@@ -445,6 +479,7 @@ public final class Engine {
 		if settings.ejectWhenDone { progress.steps.append(.ejecting) }
 		progress.step = progress.steps[0]
 		activity = .syncing(progress)
+		log.write("Syncing \(ipod.info.name): \(back.toSources.count) places and \(plays.plays.count) tracks' plays to send")
 
 		var failures: [String] = []
 		var record = ipod.record
@@ -486,6 +521,8 @@ public final class Engine {
 
 		progress.step = .copying
 		activity = .syncing(progress)
+		log.write("Plan: \(plan.adds.count) to add, \(plan.removes.count) to take off, \(plan.updates.count) places to move, \(plan.playlists.count + plan.removePlaylists.count) playlists to change")
+		for skipped in plan.skipped { log.write("Skipped: \(skipped)") }
 		let outcome: Syncer.Outcome
 		do {
 			outcome = try await Syncer.run(plan, Syncer.Context(
@@ -498,6 +535,7 @@ public final class Engine {
 			))
 		} catch {
 			failure = error.localizedDescription
+			log.write("Sync failed: \(error.localizedDescription)")
 			activity = .idle
 			await reload(mountpoint)
 			await catchUpOnVolumes()
@@ -507,6 +545,8 @@ public final class Engine {
 		if outcome.full { failures.insert("The iPod is full, so not everything was copied.", at: 0) }
 		settings.lastSync = LastSync(date: Date(), added: outcome.added.values.reduce(0, +), removed: outcome.removed, plays: progress.plays, failures: failures)
 		save()
+		log.write("Synced \(ipod.info.name): \(settings.lastSync!.added) added, \(outcome.removed) removed, \(progress.plays) plays sent, \(failures.count) didn't sync")
+		for failed in failures { log.write("Didn't sync: \(failed)") }
 		ipod.record = outcome.record
 		self.ipod = ipod
 
@@ -515,6 +555,7 @@ public final class Engine {
 			activity = .syncing(progress)
 			do {
 				try await ejectVolume(mountpoint)
+				log.write("Ejected \(ipod.info.name)")
 				self.ipod = nil
 				activity = .idle
 				relocate()
@@ -522,6 +563,7 @@ public final class Engine {
 				return
 			} catch {
 				failure = "Couldn't eject the iPod: \(error.localizedDescription)"
+				log.write(failure!)
 			}
 		}
 		if failure == nil, let first = failures.first {
