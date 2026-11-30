@@ -1,12 +1,13 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { extname, join } from "node:path";
 import type { Episode, KeepRule, Show } from "../../shared/model";
+import { download } from "../download";
 import { shortHash } from "../ids";
 import { readJson, writeJson } from "../json-file";
 import { FEEDS, type Listening, type Source, type SourceItem } from "../plugins/source";
 import { showArtwork } from "../sync/artwork";
 import type { Library } from "../sync/planner";
-import { download, type FeedEpisode, fetchFeed } from "./feeds";
+import { type FeedEpisode, fetchFeed } from "./feeds";
 
 export type StoredEpisode = FeedEpisode & {
 	picked: boolean;

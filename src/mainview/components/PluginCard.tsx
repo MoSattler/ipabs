@@ -48,7 +48,8 @@ function ConnectForm({ plugin, onDone, onCancel }: { plugin: PluginInfo; onDone:
 						<input
 							id={id}
 							className="input"
-							type={field.kind === "secret" ? "password" : field.kind === "url" ? "url" : "text"}
+							type={field.kind === "secret" ? "password" : "text"}
+							inputMode={field.kind === "url" ? "url" : undefined}
 							autoComplete="off"
 							spellCheck={false}
 							required={!keepsSaved}
