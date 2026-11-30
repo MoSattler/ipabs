@@ -422,21 +422,21 @@ extension View {
 /// The design's spinner: a blue arc turning on a grey ring.
 struct ArcSpinner: View {
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
-	@State private var turning = false
 
 	var body: some View {
-		ZStack {
-			Circle().stroke(Palette.buttonLine, lineWidth: 2.2)
-			Circle().trim(from: 0, to: 0.25)
-				.stroke(Palette.accent, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-				.rotationEffect(.degrees(turning ? 270 : -90))
+		// Turned by the clock, once a second. A repeating animation would also repeat, forever,
+		// every layout change made in the same update, and the rows around it would sway.
+		TimelineView(.animation(paused: reduceMotion)) { timeline in
+			let turn = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
+			ZStack {
+				Circle().stroke(Palette.buttonLine, lineWidth: 2.2)
+				Circle().trim(from: 0, to: 0.25)
+					.stroke(Palette.accent, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+					.rotationEffect(.degrees(turn * 360 - 90))
+			}
 		}
 		.frame(width: 16.5, height: 16.5)
 		.frame(width: 22, height: 22)
-		.onAppear {
-			guard !reduceMotion else { return }
-			withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { turning = true }
-		}
 		.accessibilityHidden(true)
 	}
 }
