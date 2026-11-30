@@ -9,8 +9,8 @@ import { AudiobookLibrary } from "./library/audiobooks";
 import { MusicLibrary } from "./library/music";
 import { PLUGINS } from "./plugins";
 import { PluginHost } from "./plugins/host";
-import { Keychain } from "./plugins/secrets";
-import type { Listening, PluginSettings } from "./plugins/source";
+import { Keychain, type SecretStore } from "./plugins/secrets";
+import type { Listening, PluginDefinition, PluginSettings } from "./plugins/source";
 import { parseOpml, searchPodcasts } from "./podcasts/feeds";
 import { PodcastStore, type StoredEpisode, type StoredShow, wantedEpisodeIds } from "./podcasts/store";
 import { SettingsFile } from "./settings";
@@ -60,14 +60,18 @@ export class App {
 	private busy = false;
 	private mountsSeen = "";
 
-	constructor(private readonly paths: AppPaths) {
+	constructor(
+		private readonly paths: AppPaths,
+		/** Tests swap in their own plugins and secret store. */
+		options: { plugins?: PluginDefinition[]; secrets?: SecretStore } = {},
+	) {
 		this.settings = new SettingsFile(join(paths.dataDir, "settings.json"));
 		this.music = new MusicLibrary(join(paths.cacheDir, "music.json"), () => this.settings.get().musicFolders);
 		this.books = new AudiobookLibrary(join(paths.cacheDir, "audiobooks.json"), () => this.settings.get().audiobookFolders);
 		this.podcasts = new PodcastStore(join(paths.dataDir, "podcasts.json"), join(paths.dataDir, "episodes"));
-		this.plugins = new PluginHost([this.music, this.books, this.podcasts], PLUGINS, {
+		this.plugins = new PluginHost([this.music, this.books, this.podcasts], options.plugins ?? PLUGINS, {
 			configPath: join(paths.dataDir, "plugins.json"),
-			secrets: new Keychain(KEYCHAIN_SERVICE),
+			secrets: options.secrets ?? new Keychain(KEYCHAIN_SERVICE),
 			cacheDir: join(paths.cacheDir, "plugins"),
 			dataDir: join(paths.dataDir, "plugins"),
 			onChange: () => {
