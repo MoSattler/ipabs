@@ -1,24 +1,27 @@
 import Foundation
 
-/// Runs a plan, one item at a time: each is downloaded or converted, copied onto the iPod,
-/// and its download and conversion deleted, so this computer only ever holds about one item.
-/// The iPod's database is saved every so often and at the end, so an interrupted sync keeps
-/// what it copied. Cancelling its task stops it after the item it's on, cutting a download or
-/// conversion short, and saves what it copied. A sync is finished only once everything is on
-/// the iPod, not just handed to the OS, which can be minutes ahead of a slow iPod.
+/// Runs a plan in three stages at once, each at its own pace: items download, convert and copy
+/// onto the iPod, in the plan's order. While one item copies, the ones after it download and
+/// convert, as far ahead as `lookahead` bytes waiting on this computer allow, and each item's
+/// download and conversion go once it's on the iPod. The iPod's database is saved every so often
+/// and at the end, so an interrupted sync keeps what it copied. Cancelling its task stops it after
+/// the item it's copying, cutting downloads and conversions short, and saves what it copied. A
+/// sync is finished only once everything is on the iPod, not just handed to the OS, which can be
+/// minutes ahead of a slow iPod.
 @MainActor
 enum Syncer {
 	enum Stage: Sendable {
-		case downloading(String)
-		case converting(String)
-		case copying(String)
-		/// How far the item has got with what it's doing.
+		/// A stage took up an item, with its title.
+		case started(SyncProgress.Doing, String)
+		/// How far that has got.
 		case advanced(SyncProgress.Doing, SyncProgress.ItemProgress)
+		/// A stage is done with an item, whether it had anything to do for it or not.
+		case finished(SyncProgress.Doing)
 		/// The database and ipabs's record, flushed to the iPod.
 		case writing
 	}
 
-	struct Context {
+	struct Context: Sendable {
 		var ipod: IpodInfo
 		var record: DeviceRecord
 		var converter: Converter?
@@ -30,7 +33,10 @@ enum Syncer {
 		/// Save the database after this many tracks, or this long, whichever comes first.
 		var saveEvery = 25
 		var saveAfter: TimeInterval = 300
-		/// The stage, how many items are done, and how many there are.
+		/// How many bytes of downloads and conversions may wait on this computer to be copied:
+		/// nil for `defaultLookahead`, or a quarter of the free space when that's less.
+		var lookahead: Int64?
+		/// The stage, which item (from 0), and how many there are.
 		var progress: @Sendable (Stage, Int, Int) -> Void
 	}
 
@@ -45,8 +51,35 @@ enum Syncer {
 		var stopped = false
 	}
 
-	/// Room this computer keeps free beyond the one item a sync holds at a time.
-	static let spareBytes: Int64 = 500_000_000
+	/// Room this computer keeps free beyond what a sync holds.
+	nonisolated static let spareBytes: Int64 = 500_000_000
+	/// The most that downloads and conversions run ahead of the copying, in bytes.
+	nonisolated static let defaultLookahead: Int64 = 10_000_000_000
+
+	/// An item on its way through the stages.
+	private struct Fetched: Sendable {
+		var index: Int
+		var add: Plan.Add
+		/// What it holds on this computer, counted in `Room`.
+		var cost: Int64
+		var files: [String]
+		var artwork: String?
+	}
+
+	private struct Prepared: Sendable {
+		var index: Int
+		var add: Plan.Add
+		var cost: Int64
+		var addition: IpodAddition
+		/// Files made for it, deleted once it's on the iPod.
+		var temporary: [String]
+	}
+
+	/// What a stage hands on: an item, or why it couldn't go on, so the copier notes it in turn.
+	private enum Handed<Item: Sendable>: Sendable {
+		case ready(Item)
+		case failed(index: Int, message: String)
+	}
 
 	static func run(_ plan: Plan, _ context: Context) async throws -> Outcome {
 		var outcome = Outcome(record: context.record)
@@ -60,13 +93,18 @@ enum Syncer {
 		}
 		let shortfall = Space.shortfall(context.ipod, incoming, removed: plan.removes.map(\.track.size))
 		if shortfall > 0 { throw UserError("It doesn't fit on the iPod: it's about \(formatBytes(shortfall)) too much.") }
-		// ...and on this computer, which holds one item at a time: its download and its conversion.
-		if let largest = plan.adds.map({ sourceBytes($0.item) + $0.bytes }).max() {
+		// ...and on this computer, which holds what waits to be copied: downloads and conversions.
+		let costs = plan.adds.map(cost)
+		var lookahead: Int64 = 0
+		if let largest = costs.max(), largest > 0 {
 			try? FileManager.default.createDirectory(at: context.cacheDir, withIntermediateDirectories: true)
+			let free = freeBytes(context.cacheDir) ?? .max
 			let needed = largest + spareBytes
-			if let free = freeBytes(context.cacheDir), free < needed {
+			if free < needed {
 				throw UserError("This computer needs \(formatBytes(needed)) free to sync this, and has \(formatBytes(free)).")
 			}
+			// Always far enough for the biggest item, which then goes on its own.
+			lookahead = max(largest, context.lookahead ?? min(defaultLookahead, (free - spareBytes) / 4))
 		}
 		// Copying stops while this much is still free on the iPod, for saving the database.
 		let reserve = Space.saveBytes(context.ipod, incoming)
@@ -117,59 +155,78 @@ enum Syncer {
 		// The removed tracks' files are gone: the database stops naming them before anything else happens.
 		if outcome.removed > 0 { try await save() }
 
-		var unsaved = 0
-		var lastSave = Date()
-		for (index, add) in plan.adds.enumerated() {
-			// Stopped: what's copied is saved below, and the rest waits for the next sync.
-			if Task.isCancelled {
-				outcome.stopped = true
-				break
-			}
-			let title = add.item.title
-			do {
-				let prepared = try await prepare(add, context, index, total)
-				context.progress(.copying(title), index, total)
-				let pacer = Pacer()
-				let progress = context.progress
-				let copy = try await IpodQueue.run {
-					session.add(prepared.addition, keepingFree: reserve) { across, size in
-						if pacer.due() { progress(.advanced(.copying, .bytes(across, of: size)), index, total) }
+		// Downloading and converting run in tasks of their own, ahead of the copying here, which
+		// is the only stage that touches the iPod.
+		let room = Room(limit: lookahead, disk: context.cacheDir)
+		let held = Held()
+		let (fetched, toConvert) = AsyncStream.makeStream(of: Handed<Fetched>.self)
+		let (prepared, toCopy) = AsyncStream.makeStream(of: Handed<Prepared>.self)
+		var handled = 0
+		do {
+			try await withThrowingTaskGroup(of: Void.self) { group in
+				group.addTask { await fetchAll(plan, costs, context, room, held, toConvert) }
+				group.addTask { await prepareAll(fetched, total, context, room, held, toCopy) }
+				var unsaved = 0
+				var lastSave = Date()
+				for await handed in prepared {
+					// Stopped: what's copied is saved below, and the rest waits for the next sync.
+					if Task.isCancelled { break }
+					switch handed {
+					case .failed(let index, let message):
+						outcome.failures.append(message)
+						context.progress(.finished(.copying), index, total)
+					case .ready(let item):
+						let add = item.add
+						let index = item.index
+						let addition = item.addition
+						let progress = context.progress
+						let pacer = Pacer()
+						progress(.started(.copying, add.item.title), index, total)
+						let copy = try await IpodQueue.run {
+							session.add(addition, keepingFree: reserve) { across, size in
+								if pacer.due() { progress(.advanced(.copying, .bytes(across, of: size)), index, total) }
+							}
+						}
+						// The download and the conversion were only needed to copy it.
+						for file in item.temporary { try? FileManager.default.removeItem(atPath: file) }
+						await context.sources[add.item.source]?.discard(add.item)
+						held.release(add.item, item.temporary)
+						await room.give(item.cost)
+						switch copy {
+						case .added(let dbid):
+							record.items[dbid] = DeviceRecord.Item(key: add.item.key, title: addition.title, addedAt: Date().timeIntervalSince1970 * 1000)
+							// A book whose source keeps your place: where both sides stand once it's on the iPod.
+							if case .audiobook(let book) = add.item, let spot = book.spot, !spot.finished {
+								record.listening[dbid] = Spot(positionMs: add.startAt?.positionMs ?? 0, finished: false)
+							}
+							copied[add.item.key] = dbid
+							outcome.added[add.item.kind, default: 0] += 1
+							unsaved += 1
+						case .failed(let message):
+							outcome.failures.append("\(add.item.title): \(message)")
+						case .full:
+							outcome.full = true
+						}
+						progress(.finished(.copying), index, total)
+					}
+					handled += 1
+					if outcome.full { break }
+					if unsaved >= context.saveEvery || (unsaved > 0 && Date().timeIntervalSince(lastSave) >= context.saveAfter) {
+						try await save()
+						unsaved = 0
+						lastSave = Date()
 					}
 				}
-				// The download and the conversion were only needed to copy it.
-				for file in prepared.temporary { try? FileManager.default.removeItem(atPath: file) }
-				if let source = context.sources[add.item.source] { await source.discard(add.item) }
-				switch copy {
-				case .added(let dbid):
-					record.items[dbid] = DeviceRecord.Item(key: add.item.key, title: prepared.addition.title, addedAt: Date().timeIntervalSince1970 * 1000)
-					// A book whose source keeps your place: where both sides stand once it's on the iPod.
-					if case .audiobook(let book) = add.item, let spot = book.spot, !spot.finished {
-						record.listening[dbid] = Spot(positionMs: add.startAt?.positionMs ?? 0, finished: false)
-					}
-					copied[add.item.key] = dbid
-					outcome.added[add.item.kind, default: 0] += 1
-					unsaved += 1
-				case .failed(let message):
-					outcome.failures.append("\(title): \(message)")
-				case .full:
-					outcome.full = true
-				}
-			} catch {
-				if Task.isCancelled {
-					// Stopping cut its download or conversion short, which isn't a failure. Its download goes too.
-					if let source = context.sources[add.item.source] { await source.discard(add.item) }
-					outcome.stopped = true
-					break
-				}
-				outcome.failures.append("\(title): \(error.localizedDescription)")
+				// Stopped, or the iPod is full: the downloading and converting stop too.
+				group.cancelAll()
 			}
-			if outcome.full { break }
-			if unsaved >= context.saveEvery || (unsaved > 0 && Date().timeIntervalSince(lastSave) >= context.saveAfter) {
-				try await save()
-				unsaved = 0
-				lastSave = Date()
-			}
+		} catch {
+			await held.clear(context.sources)
+			throw error
 		}
+		// What was downloaded or converted but didn't get copied goes.
+		await held.clear(context.sources)
+		outcome.stopped = handled < total && !outcome.full
 
 		context.progress(.writing, total, total)
 		// Picked playlists, with the tracks of theirs the iPod has now.
@@ -188,6 +245,119 @@ enum Syncer {
 		return outcome
 	}
 
+	// MARK: - The stages ahead of the copying
+
+	/// Downloads the items in turn, as far ahead of the copying as `room` allows, and hands them on.
+	private static func fetchAll(_ plan: Plan, _ costs: [Int64], _ context: Context, _ room: Room, _ held: Held, _ out: AsyncStream<Handed<Fetched>>.Continuation) async {
+		defer { out.finish() }
+		let total = plan.adds.count
+		for (index, add) in plan.adds.enumerated() {
+			do {
+				try await room.take(costs[index])
+			} catch {
+				return
+			}
+			do {
+				let item = try await fetch(add, index, total, costs[index], context)
+				held.hold(add.item)
+				out.yield(.ready(item))
+			} catch {
+				await room.give(costs[index])
+				// What came of a download cut short, or one that failed, goes.
+				await context.sources[add.item.source]?.discard(add.item)
+				if Task.isCancelled { return }
+				out.yield(.failed(index: index, message: "\(add.item.title): \(error.localizedDescription)"))
+			}
+			context.progress(.finished(.downloading), index, total)
+		}
+	}
+
+	/// Converts or merges what's downloaded, in turn, and hands it on to be copied.
+	private static func prepareAll(_ fetched: AsyncStream<Handed<Fetched>>, _ total: Int, _ context: Context, _ room: Room, _ held: Held, _ out: AsyncStream<Handed<Prepared>>.Continuation) async {
+		defer { out.finish() }
+		for await handed in fetched {
+			switch handed {
+			case .failed(let index, let message):
+				out.yield(.failed(index: index, message: message))
+				context.progress(.finished(.converting), index, total)
+			case .ready(let item):
+				do {
+					let ready = try await prepare(item, total, context)
+					held.hold(ready.temporary)
+					out.yield(.ready(ready))
+				} catch {
+					held.release(item.add.item, [])
+					await room.give(item.cost)
+					await context.sources[item.add.item.source]?.discard(item.add.item)
+					if Task.isCancelled { return }
+					out.yield(.failed(index: item.index, message: "\(item.add.item.title): \(error.localizedDescription)"))
+				}
+				context.progress(.finished(.converting), item.index, total)
+			}
+		}
+	}
+
+	/// How much the stages may hold on this computer at once, so downloads can run ahead without
+	/// filling its disk.
+	private actor Room {
+		private let limit: Int64
+		private let disk: URL
+		private var used: Int64 = 0
+
+		init(limit: Int64, disk: URL) {
+			self.limit = limit
+			self.disk = disk
+		}
+
+		/// Waits until `bytes` more fit, then counts them. With nothing else held, an item goes
+		/// whatever its size: the free space was checked for the biggest before the sync started.
+		func take(_ bytes: Int64) async throws {
+			while used > 0, used + bytes > limit || (Syncer.freeBytes(disk) ?? .max) < bytes + Syncer.spareBytes {
+				try await Task.sleep(for: .milliseconds(200))
+			}
+			used += bytes
+		}
+
+		func give(_ bytes: Int64) {
+			used = max(0, used - bytes)
+		}
+	}
+
+	/// What the stages hold on this computer that isn't on the iPod yet: downloads, by item, and
+	/// conversions. Whatever is left when a sync ends goes.
+	private final class Held: @unchecked Sendable {
+		private let lock = NSLock()
+		private var items: [String: SourceItem] = [:]
+		private var files: Set<String> = []
+
+		func hold(_ item: SourceItem) {
+			lock.withLock { items[item.key] = item }
+		}
+
+		func hold(_ temporary: [String]) {
+			lock.withLock { files.formUnion(temporary) }
+		}
+
+		func release(_ item: SourceItem, _ temporary: [String]) {
+			lock.withLock {
+				items[item.key] = nil
+				files.subtract(temporary)
+			}
+		}
+
+		func clear(_ sources: [SourceName: any Source]) async {
+			let left = lock.withLock {
+				defer {
+					items = [:]
+					files = []
+				}
+				return (items: Array(items.values), files: files)
+			}
+			for file in left.files { try? FileManager.default.removeItem(atPath: file) }
+			for item in left.items { await sources[item.source]?.discard(item) }
+		}
+	}
+
 	/// What a cover belongs to: an album, a book or a show.
 	private static func collection(_ item: SourceItem) -> String {
 		switch item {
@@ -204,6 +374,19 @@ enum Syncer {
 		case .audiobook(let book): book.durationMs
 		case .podcast(_, let episode): episode.durationMs
 		}
+	}
+
+	/// Whether the item comes from a server, so it's downloaded first.
+	private static func isRemote(_ item: SourceItem) -> Bool {
+		item.source == .navidrome || item.source == .audiobookshelf
+	}
+
+	/// What the item takes on this computer until it's on the iPod: its download, if it comes from
+	/// a server, and its conversion, if it needs one.
+	private static func cost(_ add: Plan.Add) -> Int64 {
+		var converts = add.merge
+		if case .convert = add.decision { converts = true }
+		return (isRemote(add.item) ? sourceBytes(add.item) : 0) + (converts ? add.bytes : 0)
 	}
 
 	/// Passes on how far an item has got at most four times a second: more would only redraw the panel.
@@ -240,16 +423,14 @@ enum Syncer {
 		}
 	}
 
-	private static func freeBytes(_ url: URL) -> Int64? {
+	nonisolated private static func freeBytes(_ url: URL) -> Int64? {
 		(try? FileManager.default.attributesOfFileSystem(forPath: url.path))?[.systemFreeSize].flatMap { ($0 as? NSNumber)?.int64Value }
 	}
 
-	/// Gets one item's file ready to copy: has its source deliver it, then converts or merges it.
-	/// `temporary`: files made for it, deleted once it's on the iPod.
-	private static func prepare(_ add: Plan.Add, _ context: Context, _ index: Int, _ total: Int) async throws -> (addition: IpodAddition, temporary: [String]) {
+	/// Has an item's source deliver its files, and its cover.
+	private static func fetch(_ add: Plan.Add, _ index: Int, _ total: Int, _ cost: Int64, _ context: Context) async throws -> Fetched {
 		guard let source = context.sources[add.item.source] else { throw UserError("Its source isn't connected.") }
-		let title = add.item.title
-		if add.item.source == .navidrome || add.item.source == .audiobookshelf { context.progress(.downloading(title), index, total) }
+		if isRemote(add.item) { context.progress(.started(.downloading, add.item.title), index, total) }
 		let expected = sourceBytes(add.item)
 		let downloads = Pacer()
 		let files = try await HTTP.$onBytes.withValue({ new in
@@ -258,10 +439,20 @@ enum Syncer {
 		}) {
 			try await source.files(for: add.item)
 		}
-		guard let first = files.first else { throw UserError("It has no audio.") }
+		guard !files.isEmpty else { throw UserError("It has no audio.") }
 		// A cover is a nice extra: an item without one still goes on the iPod.
 		var artwork: String?
 		if let dir = context.artDir { artwork = await source.artwork(for: add.item, in: dir) }
+		return Fetched(index: index, add: add, cost: cost, files: files, artwork: artwork)
+	}
+
+	/// Gets a downloaded item's file ready to copy: converts or merges it, if it needs it.
+	private static func prepare(_ fetched: Fetched, _ total: Int, _ context: Context) async throws -> Prepared {
+		let add = fetched.add
+		let index = fetched.index
+		let files = fetched.files
+		let first = files[0]
+		let artwork = fetched.artwork
 		// How much of it a conversion has done, from the seconds ffmpeg reports.
 		let length = Double(durationMs(add.item)) / 1000
 		let conversions = Pacer()
@@ -269,9 +460,12 @@ enum Syncer {
 			if length > 0, conversions.due() { context.progress(.advanced(.converting, .fraction(min(seconds / length, 1))), index, total) }
 		}
 		func converter() throws -> Converter {
-			context.progress(.converting(title), index, total)
+			context.progress(.started(.converting, add.item.title), index, total)
 			guard let converter = context.converter else { throw UserError("It needs converting, and ffmpeg isn't installed.") }
 			return converter
+		}
+		func ready(_ addition: IpodAddition, _ temporary: [String]) -> Prepared {
+			Prepared(index: index, add: add, cost: fetched.cost, addition: addition, temporary: temporary)
 		}
 		var temporary: [String] = []
 
@@ -303,7 +497,7 @@ enum Syncer {
 			addition.year = track.year ?? 0
 			addition.compilation = track.compilation
 			addition.artwork = artwork
-			return (addition, temporary)
+			return ready(addition, temporary)
 
 		case .audiobook(let book):
 			var file = first
@@ -331,7 +525,7 @@ enum Syncer {
 			addition.chapters = chapters
 			addition.bookmarkMs = add.startAt?.positionMs ?? 0
 			addition.artwork = artwork
-			return (addition, temporary)
+			return ready(addition, temporary)
 
 		case .podcast(let show, let episode):
 			let size = FileManager.default.stat(first)?.size ?? episode.sizeBytes
@@ -350,7 +544,7 @@ enum Syncer {
 			addition.played = episode.played
 			addition.bookmarkMs = episode.positionMs
 			addition.artwork = artwork
-			return (addition, temporary)
+			return ready(addition, temporary)
 		}
 	}
 

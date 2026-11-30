@@ -382,17 +382,16 @@ struct SyncingView: View {
 				Text(title(step, state)).font(.system(size: 14, weight: state == .current ? .semibold : .regular))
 					.foregroundStyle(state == .waiting ? Palette.muted : Palette.ink)
 				if state == .current, step == .copying, progress.total > 0 {
-					ProgressBar(fraction: Double(progress.done) / Double(progress.total))
-					if let doing = progress.doing, let item = progress.item {
-						// The amount stays whole; a long title gives way.
-						HStack(spacing: 4) {
-							Text("\(doing == .downloading ? "Downloading" : doing == .converting ? "Converting" : "Copying") \(item)")
-								.lineLimit(1)
-								.truncationMode(.tail)
-							if let amount { Text("· \(amount)").fixedSize() }
+					// Fainter behind the copying: how far the downloading and converting are ahead of it.
+					ProgressBar(
+						fraction: Double(progress.done) / Double(progress.total),
+						ahead: [Double(progress.downloaded) / Double(progress.total), Double(progress.ready) / Double(progress.total)]
+					)
+					// A line for each stage at work, each on its own item.
+					VStack(alignment: .leading, spacing: 3) {
+						ForEach([SyncProgress.Doing.downloading, .converting, .copying], id: \.self) { doing in
+							if let lane = progress.lanes[doing] { line(doing, lane) }
 						}
-						.font(.system(size: 12.5))
-						.foregroundStyle(Palette.muted)
 					}
 				}
 			}
@@ -422,9 +421,21 @@ struct SyncingView: View {
 		}
 	}
 
-	/// How far the item has got: "1.2 GB of 2.4 GB", or "45%".
-	private var amount: String? {
-		switch progress.itemProgress {
+	/// "Downloading A Feast for Crows · 1.2 GB of 2.4 GB". The amount stays whole; a long title gives way.
+	private func line(_ doing: SyncProgress.Doing, _ lane: SyncProgress.Lane) -> some View {
+		HStack(spacing: 4) {
+			Text("\(doing == .downloading ? "Downloading" : doing == .converting ? "Converting" : "Copying") \(lane.item)")
+				.lineLimit(1)
+				.truncationMode(.tail)
+			if let amount = amount(lane.progress) { Text("· \(amount)").fixedSize() }
+		}
+		.font(.system(size: 12.5))
+		.foregroundStyle(Palette.muted)
+	}
+
+	/// How far an item has got: "1.2 GB of 2.4 GB", or "45%".
+	private func amount(_ progress: SyncProgress.ItemProgress?) -> String? {
+		switch progress {
 		case .bytes(let done, let of)?: "\(formatBytes(done)) of \(formatBytes(of))"
 		case .fraction(let fraction)?: "\(Int(fraction * 100))%"
 		case nil: nil
