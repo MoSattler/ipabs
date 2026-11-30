@@ -5,8 +5,9 @@ name: Release
 #
 #   Push to main         opens or updates the release PR: next version, changelog
 #   Release PR merged    tags the version and publishes the GitHub release, then
-#                        builds the macOS app, signed and notarized, and
-#                        attaches it, with notes on installing it
+#                        builds the macOS app, signed and notarized, attaches
+#                        it with notes on installing it, and points the
+#                        Homebrew cask at it
 #   Manual run           a test build, kept on the run
 #   PR touching the app  the tests, and the same build, as a check
 #
@@ -182,3 +183,48 @@ jobs:
           if grep -qx '## Install' notes.md; then exit 0; fi
           { echo; sed "s/@TAG@/$TAG/g" .github/release-notes.md; } >> notes.md
           gh release edit "$TAG" --notes-file notes.md
+
+  # Writes the cask in MoSattler/homebrew-tap for this release's DMG, so that
+  # `brew install --cask mosattler/tap/ipabs` and `brew upgrade` get it. The
+  # cask is .github/homebrew/ipabs.rb; this fills in the version and checksum.
+  homebrew:
+    name: Update the Homebrew cask
+    needs: [release-please, publish]
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    # HOMEBREW_TAP_DEPLOY_KEY, the private half of a deploy key with write access
+    # on the tap, lives in the "release" environment with the signing secrets.
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/homebrew
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ipabs-macos-arm64
+          path: artifacts
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: MoSattler/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: tap
+
+      - name: Write the cask
+        env:
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          version="${TAG#v}"
+          sha256="$(sha256sum artifacts/macos-arm64-ipabs.dmg)"
+          sed -e "s/@VERSION@/$version/" -e "s/@SHA256@/${sha256%% *}/" \
+            .github/homebrew/ipabs.rb > tap/Casks/ipabs.rb
+          cd tap
+          git add Casks/ipabs.rb
+          # Nothing to commit when the workflow is re-run for the same release.
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "ipabs $version"
+          git push
