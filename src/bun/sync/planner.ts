@@ -19,6 +19,7 @@ import type { LibraryTrack } from "../library/music";
 import type { Listening } from "../plugins/source";
 import type { StoredEpisode, StoredShow } from "../podcasts/store";
 import { type Caps, type Decision, decide, estimateBytes } from "./formats";
+import { deviceSpot, reconcile, type Spot } from "./listening";
 
 /** What the sources have: everything that can go on the iPod. */
 export type Library = {
@@ -39,6 +40,8 @@ export type Presence = {
 	byKey: Map<string, HelperTrack>;
 	/** dbid → library key, for the tracks this app added. */
 	managed: Map<string, string>;
+	/** dbid → the spot in a book where the iPod and its source last agreed. */
+	agreed: Map<string, Spot>;
 };
 
 const tagKey = (title: string | null, artist: string | null, album: string | null) =>
@@ -84,16 +87,34 @@ export function locate(deviceTracks: HelperTrack[], record: DeviceRecord, librar
 			if (key && !byKey.has(key)) byKey.set(key, track);
 		}
 	}
-	return { byKey, managed };
+	return { byKey, managed, agreed: new Map(Object.entries(record.listening ?? {})) };
 }
 
 export type AddItem =
 	| { key: string; kind: "music"; track: LibraryTrack; decision: Decision; bytes: number }
-	| { key: string; kind: "audiobook"; book: LibraryBook; decision: Decision; merge: boolean; bytes: number }
+	| {
+			key: string;
+			kind: "audiobook";
+			book: LibraryBook;
+			decision: Decision;
+			merge: boolean;
+			bytes: number;
+			/** Where its source says you are, so the iPod starts there. */
+			startAt: Spot | null;
+	  }
 	| { key: string; kind: "podcast"; show: StoredShow; episode: StoredEpisode; bytes: number };
 
 export type RemoveItem = { dbid: string; key: string; track: HelperTrack };
-export type UpdateItem = { dbid: string; title: string; played: boolean };
+
+/** A change to a track already on the iPod: an episode marked played or not, or a book's place moved. */
+export type UpdateItem = {
+	dbid: string;
+	title: string;
+	played?: boolean;
+	bookmarkMs?: number;
+	/** For a book: the spot the iPod and its source agree on once this is done. */
+	agreed?: Spot;
+};
 
 export type Plan = {
 	adds: AddItem[];
@@ -139,6 +160,7 @@ export function planSync(library: Library, wants: Wants, presence: Presence, cap
 			decision,
 			merge,
 			bytes: estimateBytes(book.sizeBytes, book.durationMs, decision, true, book.audio.channels),
+			startAt: book.listening && !book.listening.finished && book.listening.positionMs > 0 ? book.listening : null,
 		});
 	}
 
@@ -180,13 +202,22 @@ export function planSync(library: Library, wants: Wants, presence: Presence, cap
 	}
 
 	const updates: UpdateItem[] = [];
+	const removing = new Set(removes.map((remove) => remove.dbid));
 	for (const show of library.shows) {
 		for (const episode of show.episodes) {
 			const track = presence.byKey.get(`episode:${episode.id}`);
-			if (track && isPlayedOnDevice(track) !== episode.played && !removes.some((r) => r.dbid === track.dbid)) {
+			if (track && isPlayedOnDevice(track) !== episode.played && !removing.has(track.dbid)) {
 				updates.push({ dbid: track.dbid, title: episode.title, played: episode.played });
 			}
 		}
+	}
+	// A book's place that moved at its source since the iPod last agreed with it.
+	// "Finished" isn't something the iPod can be told, so only places go over.
+	for (const book of library.books) {
+		const track = book.listening ? presence.byKey.get(book.key) : undefined;
+		if (!book.listening || !track || removing.has(track.dbid)) continue;
+		const { toDevice } = reconcile(deviceSpot(track), book.listening, presence.agreed.get(track.dbid) ?? null);
+		if (toDevice && !toDevice.finished) updates.push({ dbid: track.dbid, title: book.title, bookmarkMs: toDevice.positionMs, agreed: toDevice });
 	}
 
 	return {
@@ -218,6 +249,15 @@ export function readBack(presence: Presence, library: Library) {
 const minutes = (ms: number) => {
 	const total = Math.round(ms / 60000);
 	return total >= 60 ? `${Math.floor(total / 60)} h ${total % 60} min` : `${total} min`;
+};
+
+/** "6:12:40", "38:05". */
+const clock = (ms: number) => {
+	const total = Math.floor(ms / 1000);
+	const pad = (n: number) => String(n).padStart(2, "0");
+	const h = Math.floor(total / 3600);
+	const m = Math.floor((total % 3600) / 60);
+	return h > 0 ? `${h}:${pad(m)}:${pad(total % 60)}` : `${m}:${pad(total % 60)}`;
 };
 
 const TRANSFORM_TEXT = (decision: Decision) =>
@@ -286,7 +326,12 @@ export function describePlan(plan: Plan, freeBytes: number): SyncPlan {
 	const updates: PlanUpdate[] = plan.updates.map((update) => ({
 		dbid: update.dbid,
 		title: update.title,
-		detail: update.played ? "Marked played on the iPod" : "Marked unplayed on the iPod",
+		detail:
+			update.bookmarkMs !== undefined
+				? `Moves to ${clock(update.bookmarkMs)}, where the server has you`
+				: update.played
+					? "Marked played on the iPod"
+					: "Marked unplayed on the iPod",
 	}));
 
 	return {

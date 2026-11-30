@@ -55,19 +55,24 @@ export class Converter {
 		return Math.round(Number.parseFloat(output.trim()) * 1000) || 0;
 	}
 
-	/** Joins a book's files into one .m4b, with one chapter per file. */
+	/**
+	 * Joins a book's files into one .m4b. Its chapters are the ones its source
+	 * knows (Audiobookshelf has them), or else one per file.
+	 */
 	async mergeBook(
 		files: string[],
-		meta: { title: string; author: string; signature: string; channels: number; chapterTitles: string[] },
+		meta: { title: string; author: string; signature: string; channels: number; chapterTitles: string[]; chapters?: MergedBook["chapters"] },
 	): Promise<MergedBook> {
 		const out = join(this.cacheDir, `${shortHash(`${files.join("|")}|${meta.signature}`)}.m4b`);
-		const chapters: MergedBook["chapters"] = [];
+		const perFile: MergedBook["chapters"] = [];
 		let start = 0;
 		for (const [index, file] of files.entries()) {
 			const duration = await this.durationMs(file);
-			chapters.push({ startMs: start, title: meta.chapterTitles[index] || basename(file, extname(file)) });
+			perFile.push({ startMs: start, title: meta.chapterTitles[index] || basename(file, extname(file)) });
 			start += duration;
 		}
+		const known = (meta.chapters ?? []).filter((chapter) => start === 0 || chapter.startMs < start);
+		const chapters = known.length ? known : perFile;
 		if (existsSync(out)) return { path: out, chapters, durationMs: start };
 
 		const work = `${out}.work`;
