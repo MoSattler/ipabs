@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.6.0](https://github.com/MoSattler/ipabs/compare/v0.5.0...v0.6.0) (2026-11-30)
+
+
+### Features
+
+* show the version and export the log in settings ([79194ed](https://github.com/MoSattler/ipabs/commit/79194ed2c8b799c0982274117685c9f6c9e935ab))
+* show the version and export the log in settings ([5d7007e](https://github.com/MoSattler/ipabs/commit/5d7007eb677ebb601f2c5a5fafecc1f0a5259279))
+
+
+### Bug Fixes
+
+* copy each item as soon as it's ready ([89f83d9](https://github.com/MoSattler/ipabs/commit/89f83d95c3435ee719f4a4b4c7283ab428c8d80a))
+* copy each item as soon as it's ready ([a2bc685](https://github.com/MoSattler/ipabs/commit/a2bc6854bc39b9528340f536527d3a89db32e96e))
+* show what's wrong with each kind on a new iPod ([40d2c00](https://github.com/MoSattler/ipabs/commit/40d2c00f124fb04e8e99ae985f66ed4de3f54460))
+* show what's wrong with each kind on a new iPod ([6f424b2](https://github.com/MoSattler/ipabs/commit/6f424b29b8014ca61d10a894edcd80573566053c))
+
 ## [0.5.0](https://github.com/MoSattler/ipabs/compare/v0.4.0...v0.5.0) (2026-11-30)
 
 
