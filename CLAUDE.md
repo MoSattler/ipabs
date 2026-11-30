@@ -27,6 +27,12 @@ Stack: Electrobun 2 (Bun main process + system webview), React 19, Vite 7, plain
 - `sync/formats.ts` decides copy or convert per iPod model (PodCenter's table). Conversion uses ffmpeg's `ipod` muxer, constant-bitrate AAC (`aac_at` on macOS, `aac -aac_pns 0` elsewhere) and 16-bit ALAC.
 - The database is never written for a model libgpod can't identify, or without what its signature needs (`write_blocker` in the helper).
 
+## Commits and releases
+
+- Commit messages follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `ci:`, `refactor:`, `test:`; `!` marks a breaking change). release-please reads them on `main` to pick the next version and write the changelog: only `feat` and `fix` release anything. PRs are merged with merge commits, so every commit on the branch counts, not just the PR title.
+- Never edit `version` in `package.json`, `CHANGELOG.md` or `.release-please-manifest.json`, and never push a version tag. Merging the release PR does all of it (`.github/workflows/release.yml`).
+- How to install each download (unsigned DMG, the Homebrew libraries and ffmpeg it needs) is `.github/release-notes.md`, which the workflow puts under every release's changelog.
+
 ## Testing without an iPod
 
 - `hutch test` syncs to a folder the helper sets up as an iPod Video.
