@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.11.0](https://github.com/MoSattler/ipabs/compare/v0.10.0...v0.11.0) (2026-12-01)
+
+
+### Features
+
+* ask before quitting during a sync ([b2aa351](https://github.com/MoSattler/ipabs/commit/b2aa351e8c850985c7e5653b45965020db80b435))
+
+
+### Bug Fixes
+
+* keep the Mac awake while a sync runs ([fa1c5e7](https://github.com/MoSattler/ipabs/commit/fa1c5e75f5a3784e361a7d246a16e312a554156f))
+* keep the Mac awake while a sync runs, and ask before quitting one ([fb858d2](https://github.com/MoSattler/ipabs/commit/fb858d2d88aa78dc6efbe9afc3ffb777668e5bd0))
+
 ## [0.10.0](https://github.com/MoSattler/ipabs/compare/v0.9.0...v0.10.0) (2026-11-30)
 
 
