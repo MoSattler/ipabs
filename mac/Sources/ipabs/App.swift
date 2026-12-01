@@ -57,9 +57,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 		Task { await engine.start() }
 	}
 
-	/// Quitting stops a sync under way first, so what it copied is saved on the iPod.
+	/// Quitting during a sync, logging out and shutting down included, asks first. Quitting stops
+	/// the sync, and what it copied is saved on the iPod before the app goes.
 	func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
 		guard let engine, case .syncing = engine.activity else { return .terminateNow }
+		NSApp.activate()
+		let alert = NSAlert()
+		alert.messageText = "Stop syncing and quit?"
+		alert.informativeText = "ipabs is syncing your iPod. What's on it so far stays, and the rest is copied at the next sync."
+		alert.addButton(withTitle: "Keep Syncing")
+		alert.addButton(withTitle: "Stop and Quit")
+		guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
 		Task {
 			await engine.stopSync()
 			sender.reply(toApplicationShouldTerminate: true)
