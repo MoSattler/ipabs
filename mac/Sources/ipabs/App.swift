@@ -18,6 +18,7 @@ enum Main {
 final class AppDelegate: NSObject, NSApplicationDelegate {
 	private var engine: Engine?
 	private var statusItem: StatusItem?
+	private var keepAwake: KeepAwake?
 	private var window: NSWindow?
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
@@ -46,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 		engine.log.write("ipabs \(AppInfo.version) started, \(AppInfo.system)")
 		Disks.watch { Task { await engine.volumesChanged() } }
 		statusItem = StatusItem(engine: engine)
+		keepAwake = KeepAwake(while: engine)
 		if showsWindow {
 			let window = NSWindow(contentViewController: NSHostingController(rootView: Popover().environment(engine)))
 			window.title = "ipabs"
