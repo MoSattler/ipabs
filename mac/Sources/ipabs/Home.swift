@@ -349,9 +349,8 @@ struct SyncingView: View {
 			VStack(spacing: 12) {
 				Card(inset: 4) {
 					ForEach(Array(progress.steps.enumerated()), id: \.offset) { index, step in
-						// Copying is three stages at once, a row each: downloading, preparing, copying.
 						if step == .copying {
-							ForEach(progress.stages, id: \.self) { stage in stageRow(stage, state: state(index)) }
+							copyingRow(state: state(index))
 						} else {
 							row(step, state: state(index))
 						}
@@ -399,41 +398,42 @@ struct SyncingView: View {
 		.accessibilityElement(children: .combine)
 	}
 
-	/// A stage of copying: its count, its bar, and what it's working on. A stage that has done
-	/// every item is done, while the others still run.
-	private func stageRow(_ stage: SyncProgress.Doing, state step: State) -> some View {
-		let count = switch stage {
-		case .downloading: progress.downloaded
-		case .converting: progress.ready
-		case .copying: progress.done
-		}
-		let state = step == .current && progress.total > 0 && count >= progress.total ? .done : step
-		let lane = progress.lanes[stage]
+	/// Copying runs three stages at once. One bar shows all three, a colour each, each drawn over
+	/// the one behind it: what's downloaded, what's prepared, and what's on the iPod. Only the
+	/// stages this sync's items go through show.
+	private func copyingRow(state: State) -> some View {
+		let stages: [(stage: SyncProgress.Doing, count: Int, color: Color, label: String)] = [
+			(.downloading, progress.downloaded, Palette.downloaded, "Downloaded"),
+			(.converting, progress.ready, Palette.prepared, "Prepared"),
+			(.copying, progress.done, Palette.accent, "On iPod"),
+		].filter { progress.stages.contains($0.stage) }
 		return HStack(alignment: state == .current ? .top : .center, spacing: 11) {
 			mark(state)
 			VStack(alignment: .leading, spacing: 7) {
 				HStack {
-					Text(title(stage, state)).font(.system(size: 14, weight: state == .current ? .semibold : .regular))
+					Text(title(.copying, state)).font(.system(size: 14, weight: state == .current ? .semibold : .regular))
 						.foregroundStyle(state == .waiting ? Palette.muted : Palette.ink)
 					Spacer(minLength: 8)
 					// The item it's on, as Finder counts.
 					if state == .current, progress.total > 0 {
-						Text("\(min(count + 1, progress.total)) of \(progress.total)")
+						Text("\(min(progress.done + 1, progress.total)) of \(progress.total)")
 							.font(.system(size: 12.5).monospacedDigit())
 							.foregroundStyle(Palette.muted)
 					}
 				}
 				if state == .current, progress.total > 0 {
-					ProgressBar(fraction: fraction(stage, count))
-					// What it's working on. The amount stays whole; a long title gives way.
-					if let lane, lane.index == count {
-						HStack(spacing: 4) {
-							Text(lane.item).lineLimit(1).truncationMode(.tail)
-							if let amount = amount(lane.progress) { Text("· \(amount)").fixedSize() }
+					LayeredBar(parts: stages.map { ($0.color, fraction($0.stage, $0.count)) })
+					HStack(spacing: 14) {
+						ForEach(stages.reversed(), id: \.stage) { stage in
+							HStack(spacing: 5) {
+								RoundedRectangle(cornerRadius: 2).fill(stage.color).frame(width: 8, height: 8)
+								Text(stage.label)
+							}
 						}
-						.font(.system(size: 12.5))
-						.foregroundStyle(Palette.muted)
 					}
+					.font(.system(size: 11.5))
+					.foregroundStyle(Palette.muted)
+					.accessibilityHidden(true)
 				}
 			}
 			Spacer(minLength: 0)
@@ -453,23 +453,6 @@ struct SyncingView: View {
 		// Saves the iPod's list of what's on it, once everything is copied.
 		case .writing: "Finishing up"
 		case .ejecting: "Ejecting"
-		}
-	}
-
-	private func title(_ stage: SyncProgress.Doing, _ state: State) -> String {
-		switch stage {
-		case .downloading: state == .done ? "Downloaded" : "Downloading"
-		case .converting: state == .done ? "Prepared" : "Preparing"
-		case .copying: state == .done ? "Written to iPod" : "Writing to iPod"
-		}
-	}
-
-	/// How far an item has got: "1.2 GB of 2.4 GB", or "45%".
-	private func amount(_ progress: SyncProgress.ItemProgress?) -> String? {
-		switch progress {
-		case .bytes(let done, let of)?: "\(formatBytes(done)) of \(formatBytes(of))"
-		case .fraction(let fraction)?: "\(Int(fraction * 100))%"
-		case nil: nil
 		}
 	}
 

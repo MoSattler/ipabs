@@ -36,6 +36,9 @@ enum Palette {
 	/// A step still to come.
 	static let ring = Color(hex: 0xC9C6BF)
 	static let segments = Color(hex: 0xF1EFEB)
+	/// The stages of a sync, in its bar: downloaded and prepared; what's on the iPod is `accent`.
+	static let downloaded = Color(hex: 0xEF9F27)
+	static let prepared = Color(hex: 0x1D9E75)
 }
 
 extension Kind {
@@ -468,6 +471,28 @@ struct ProgressBar: View {
 		.frame(height: 5)
 		.accessibilityElement()
 		.accessibilityValue("\(Int((fraction * 100).rounded())) percent")
+	}
+}
+
+/// Several things' progress in one bar, each drawn over the one before it.
+struct LayeredBar: View {
+	/// From the back: each part's colour and how far it has got.
+	let parts: [(color: Color, fraction: Double)]
+
+	var body: some View {
+		GeometryReader { geometry in
+			Capsule().fill(Palette.line)
+				.overlay(alignment: .leading) {
+					ZStack(alignment: .leading) {
+						ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+							Capsule().fill(part.color).frame(width: geometry.size.width * min(max(part.fraction, 0), 1))
+						}
+					}
+				}
+		}
+		.frame(height: 5)
+		.accessibilityElement()
+		.accessibilityValue("\(Int(((parts.last?.fraction ?? 0) * 100).rounded())) percent")
 	}
 }
 

@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 	private var statusItem: StatusItem?
 	private var keepAwake: KeepAwake?
 	private var window: NSWindow?
+	private var windowSize: NSKeyValueObservation?
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		#if DEBUG
@@ -49,8 +50,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 		statusItem = StatusItem(engine: engine)
 		keepAwake = KeepAwake(while: engine)
 		if showsWindow {
-			let window = NSWindow(contentViewController: NSHostingController(rootView: Popover().environment(engine)))
+			let content = NSHostingController(rootView: Popover().environment(engine))
+			content.sizingOptions = [.preferredContentSize]
+			let window = NSWindow(contentViewController: content)
 			window.title = "ipabs"
+			// It follows its screens' size as the panel does, so screen tools see them as they are.
+			windowSize = content.observe(\.preferredContentSize) { [weak window] content, _ in
+				MainActor.assumeIsolated { window?.setContentSize(content.preferredContentSize) }
+			}
 			window.makeKeyAndOrderFront(nil)
 			self.window = window
 		}
