@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.0](https://github.com/MoSattler/ipabs/compare/v0.11.0...v0.12.0) (2026-12-01)
+
+
+### Features
+
+* show a sync's three stages in one bar, a colour each ([306df49](https://github.com/MoSattler/ipabs/commit/306df49e601a5281f332ecf3cc509d9a14f82a93))
+* show a sync's three stages in one bar, a colour each ([6b2cd0c](https://github.com/MoSattler/ipabs/commit/6b2cd0c99c6d553157ed3c9cb66660078e08e68e))
+
 ## [0.11.0](https://github.com/MoSattler/ipabs/compare/v0.10.0...v0.11.0) (2026-12-01)
 
 
