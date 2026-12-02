@@ -71,6 +71,8 @@ final class StatusItem: NSObject {
 			}
 			return event
 		}) { clickWatches.append(inside) }
+		// What it shows a sync would change comes from the sources' last answer, maybe hours old.
+		Task { await engine.askAgainIfStale() }
 	}
 
 	private func close() {

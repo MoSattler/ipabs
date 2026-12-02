@@ -142,6 +142,7 @@ struct ReadyView: View {
 	private var status: (text: String, dot: Color?) {
 		if engine.activity == .reading { return ("Reading…", nil) }
 		if ipod.info.writeBlocker != nil { return ("Can't be synced", Palette.pending) }
+		if engine.checking { return ("Checking for changes…", nil) }
 		if engine.failure != nil { return ("Didn't sync", Palette.pending) }
 		let total = engine.changes.values.reduce(0, +)
 		return total == 0 ? ("Up to date", nil) : ("\(total) \(total == 1 ? "change" : "changes") to sync", Palette.pending)
