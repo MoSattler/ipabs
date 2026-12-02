@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.14.0](https://github.com/MoSattler/ipabs/compare/v0.13.0...v0.14.0) (2026-12-02)
+
+
+### Features
+
+* sync on its own without waiting, however much comes off ([4c6f8ab](https://github.com/MoSattler/ipabs/commit/4c6f8ab7f4174cf2805f92e467f96ba459fc1da0))
+* take off the iPod what Navidrome or Audiobookshelf deleted ([682dfef](https://github.com/MoSattler/ipabs/commit/682dfefa6e05e7cacccb0128d6692de821d30266))
+
+
+### Bug Fixes
+
+* ask the sources again before every sync ([4c307f3](https://github.com/MoSattler/ipabs/commit/4c307f39400878a901db016b9d9f2db5eb65392a))
+
 ## [0.13.0](https://github.com/MoSattler/ipabs/compare/v0.12.0...v0.13.0) (2026-12-02)
 
 
