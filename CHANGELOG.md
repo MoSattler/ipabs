@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.14.1](https://github.com/MoSattler/ipabs/compare/v0.14.0...v0.14.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* check the sources again when the panel opens ([483226e](https://github.com/MoSattler/ipabs/commit/483226efaccda1bc78226c41d6a4efac75d5895b))
+* check the sources again when the panel opens ([06b8796](https://github.com/MoSattler/ipabs/commit/06b8796170c127504bf180d02ef155b300f176e4))
+
 ## [0.14.0](https://github.com/MoSattler/ipabs/compare/v0.13.0...v0.14.0) (2026-12-02)
 
 
