@@ -87,11 +87,12 @@ struct Plan {
 /// keep the user's iPod safe:
 /// - Only tracks ipabs added (the device record) are ever removed.
 /// - A track is removed when the rules don't want it any more, when its kind was turned
-///   off, or when its kind now comes from another source (once that source answers). A
-///   kind that was never set up leaves its tracks alone.
-/// - A track whose item its source doesn't list right now (an unplugged drive, a server
-///   that hasn't answered) stays where it is, and so do tracks from sources ipabs doesn't
-///   know any more.
+///   off, when its kind now comes from another source (once that source answers), or when
+///   a server that answered doesn't have its item any more. A kind that was never set up
+///   leaves its tracks alone.
+/// - A track stays when its source can't say: a folder that doesn't list its item (maybe on
+///   an unplugged drive), a server that hasn't answered or that is missing the item's files,
+///   or a source ipabs doesn't know any more.
 /// - Tracks another app put on the iPod are matched by their tags, so they aren't copied
 ///   a second time.
 enum Planner {
@@ -102,12 +103,15 @@ enum Planner {
 		if let source = settings.source(for: .music), let catalog = catalogs[source] {
 			library.tracks = catalog.tracks.filter { $0.source == source }
 			library.playlists = catalog.playlists.filter { $0.source == source }
+			library.missing.formUnion(catalog.missing)
 		}
 		if let source = settings.source(for: .audiobook), let catalog = catalogs[source] {
 			library.books = catalog.books.filter { $0.source == source }
+			library.missing.formUnion(catalog.missing)
 		}
 		if let source = settings.source(for: .podcast), let catalog = catalogs[source] {
 			library.shows = catalog.shows.filter { $0.source == source }
+			library.missing.formUnion(catalog.missing)
 		}
 		return library
 	}
@@ -232,18 +236,22 @@ enum Planner {
 
 		// Whether ipabs's own track or playlist from `source` comes off: when its kind is off, when
 		// the kind now comes from a source that answered, or when the rules don't want it any more.
+		// What a server that answered doesn't list was deleted there; what a folder doesn't list
+		// may be on a drive that isn't plugged in, so it stays.
 		var listed = Set(library.tracks.map(\.key))
 		listed.formUnion(library.books.map(\.key))
 		for show in library.shows { listed.formUnion(show.episodes.map(\.key)) }
 		func comesOff(kind: Kind, source: SourceName, listed: Bool, wanted: Bool) -> Bool {
 			guard let current = settings.source(for: kind) else { return settings.isOff(kind) }
 			if current != source { return ready.contains(current) }
-			return listed && !wanted
+			return !wanted && (listed || (source.isServer && ready.contains(source)))
 		}
 
 		for (dbid, key) in presence.managed.sorted(by: { $0.key < $1.key }) {
 			guard let kind = kindOfKey(key), let source = sourceOfKey(key), let track = presence.tracks[dbid] else { continue }
-			if comesOff(kind: kind, source: source, listed: listed.contains(key), wanted: wants.keys.contains(key)) {
+			// What its source has but can't deliver right now stays, whatever the rules say.
+			let wanted = wants.keys.contains(key) || library.missing.contains(key)
+			if comesOff(kind: kind, source: source, listed: listed.contains(key), wanted: wanted) {
 				plan.removes.append(Plan.Remove(dbid: dbid, key: key, kind: kind, track: track))
 			}
 		}

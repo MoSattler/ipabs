@@ -78,9 +78,21 @@ private var musicFromFolders: Settings {
 	#expect(plan.removes.isEmpty)
 }
 
-@Test func itemsTheirSourceDoesntListStay() {
+@Test func whatAFolderDoesntListStays() {
 	let plan = plan(Catalog(tracks: []), musicFromFolders, ready: [.musicFolders], tracks: [onIpod("1")], record: record(["1": "track:gone"]))
 	#expect(plan.removes.isEmpty)
+}
+
+@Test func whatAServerDeletedComesOffOnceItAnswers() {
+	var settings = Settings()
+	settings.podcastSource = .audiobookshelf
+	let tracks = [onIpod("1", kind: .podcast), onIpod("2", kind: .podcast)]
+	let record = record(["1": "episode:abs-deleted", "2": "episode:abs-missing"])
+	// The episode whose files the server can't find right now stays until they're back.
+	let answered = plan(Catalog(missing: ["episode:abs-missing"]), settings, ready: [.audiobookshelf], tracks: tracks, record: record)
+	#expect(answered.removes.map(\.dbid) == ["1"])
+	let silent = plan(Catalog(), settings, ready: [], tracks: tracks, record: record)
+	#expect(silent.removes.isEmpty)
 }
 
 @Test func switchingSourcesTakesTheOldOnesTracksOffOnceTheNewOneAnswers() {

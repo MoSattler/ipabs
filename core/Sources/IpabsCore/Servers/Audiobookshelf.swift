@@ -335,6 +335,8 @@ public actor AudiobookshelfSource: Source {
 	private var books: [Book]
 	/// Shows aren't kept between runs: they appear once the server answers.
 	private var shows: [Show] = []
+	/// Keys of the books and episodes whose files the server can't find right now.
+	private var missing: Set<String> = []
 	/// Where each episode's audio is on the server, by episode id.
 	private var episodeFiles: [String: (item: String, episode: String, ino: String, ext: String)] = [:]
 
@@ -351,7 +353,7 @@ public actor AudiobookshelfSource: Source {
 	}
 
 	public func catalog() -> Catalog {
-		Catalog(books: books, shows: shows)
+		Catalog(books: books, shows: shows, missing: missing)
 	}
 
 	public func refresh() async throws {
@@ -362,12 +364,17 @@ public actor AudiobookshelfSource: Source {
 		var nextBooks: [Book] = []
 		var nextShows: [Show] = []
 		var nextFiles: [String: (item: String, episode: String, ino: String, ext: String)] = [:]
+		var nextMissing = Set<String>()
 
 		for library in try await client.libraries() {
-			let items = try await client.items(library.id).filter { $0.isMissing != true && $0.isInvalid != true }
+			// A missing item's files aren't where the server keeps them, maybe only for now (a drive
+			// that isn't mounted), so it's kept apart. An invalid one has nothing left to play.
+			let items = try await client.items(library.id).filter { $0.isInvalid != true }
 			if library.mediaType == "book" {
 				for item in items {
-					if item.media.audioFiles != nil {
+					if item.isMissing == true {
+						nextMissing.insert(Self.bookKey(item.id))
+					} else if item.media.audioFiles != nil {
 						if let book = Self.book(item, item.media, progress: places[item.id]) { nextBooks.append(book) }
 					} else if let known = before[item.id], known.signature == String(Int(item.updatedAt ?? 0)) {
 						var book = known
@@ -382,6 +389,10 @@ public actor AudiobookshelfSource: Source {
 				for listed in items {
 					let item = listed.media.episodes != nil ? listed : try await client.item(listed.id)
 					let (show, files) = Self.show(item, progress: places)
+					if listed.isMissing == true {
+						nextMissing.formUnion(show.episodes.map(\.key))
+						continue
+					}
 					nextShows.append(show)
 					for (id, file) in files { nextFiles[id] = file }
 				}
@@ -390,6 +401,7 @@ public actor AudiobookshelfSource: Source {
 		books = nextBooks
 		shows = nextShows
 		episodeFiles = nextFiles
+		missing = nextMissing
 		try? JSONFile.write(books, to: cacheDir.appendingPathComponent("books.json"))
 	}
 
@@ -399,6 +411,8 @@ public actor AudiobookshelfSource: Source {
 	static func spot(_ progress: Client.Progress?) -> Spot {
 		Spot(positionMs: Int(((progress?.currentTime ?? 0) * 1000).rounded()), finished: progress?.isFinished ?? false)
 	}
+
+	static func bookKey(_ itemID: String) -> String { "book:abs:\(itemID)" }
 
 	/// A library item as a book, or nil when it has no audio (an ebook).
 	static func book(_ item: Client.Item, _ media: Client.Media, progress: Client.Progress?) -> Book? {
@@ -410,7 +424,7 @@ public actor AudiobookshelfSource: Source {
 		let author = media.metadata.authorName?.nilIfEmpty ?? media.metadata.authors?.map(\.name).joined(separator: ", ").nilIfEmpty ?? "Unknown author"
 		return Book(
 			id: "abs-\(item.id)",
-			key: "book:abs:\(item.id)",
+			key: bookKey(item.id),
 			source: .audiobookshelf,
 			path: item.id,
 			files: files.map { fileName($0.ino, $0.metadata.ext ?? "") },
