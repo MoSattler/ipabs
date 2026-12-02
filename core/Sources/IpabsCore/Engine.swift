@@ -91,8 +91,6 @@ public struct SyncProgress: Equatable, Sendable {
 /// with them. The menu-bar app shows it and calls in.
 @MainActor @Observable
 public final class Engine {
-	/// An automatic sync that would take more than this many tracks off the iPod waits for the user.
-	public static let holdAbove = 50
 	/// How often the sources are asked again, with "Sync changes every 30 minutes" on.
 	public static let checkEvery: Duration = .seconds(30 * 60)
 
@@ -102,8 +100,6 @@ public final class Engine {
 	public private(set) var activity: Activity = .idle
 	/// Why the iPod couldn't be read, synced or ejected.
 	public private(set) var failure: String?
-	/// An automatic sync waiting for the user, with how many tracks it would take off the iPod.
-	public private(set) var held: Int?
 	/// What a sync would change, by kind: tracks to add or take off, places to move, plays to send.
 	public private(set) var changes: [Kind: Int] = [:]
 	/// How many tracks a sync would take off the iPod.
@@ -157,7 +153,7 @@ public final class Engine {
 		return problems
 	}
 
-	public var needsYou: Bool { ipod?.isNew == true || held != nil || failure != nil }
+	public var needsYou: Bool { ipod?.isNew == true || failure != nil }
 
 	/// Navidrome's playlists, Starred first.
 	public var playlists: [LibraryPlaylist] { listings[.navidrome]?.playlists ?? [] }
@@ -209,7 +205,6 @@ public final class Engine {
 		if ipod != nil || failure != nil {
 			if let ipod { log.write("\(ipod.info.name) is gone") }
 			ipod = nil
-			held = nil
 			failure = nil
 			relocate()
 		}
@@ -275,7 +270,6 @@ public final class Engine {
 		log.write("Leaving \(ipod.info.name) alone until it's unplugged")
 		dismissed = ipod.info.mountpoint
 		self.ipod = nil
-		held = nil
 		failure = nil
 		relocate()
 		await volumesChanged()
@@ -287,7 +281,6 @@ public final class Engine {
 			try await ejectVolume(ipod.info.mountpoint)
 			log.write("Ejected \(ipod.info.name)")
 			self.ipod = nil
-			held = nil
 			failure = nil
 			relocate()
 		} catch {
@@ -505,25 +498,18 @@ public final class Engine {
 		return ipod.record.autoSync == true && settings.syncWhenPluggedIn && ipod.info.writeBlocker == nil
 	}
 
-	/// Syncs the plugged-in iPod without being asked, unless that would take more than `holdAbove`
-	/// tracks off: then it waits for the user.
+	/// Syncs the plugged-in iPod without being asked.
 	private func syncOnItsOwn(_ why: String) async {
-		if plan.removes.count > Self.holdAbove {
-			held = plan.removes.count
-			log.write("Waiting for you: the sync would take \(plan.removes.count) tracks off")
-		} else {
-			log.write(why)
-			// The sources were asked a moment ago: as the iPod was read, or by the check.
-			await sync(asking: false)
-		}
+		log.write(why)
+		// The sources were asked a moment ago: as the iPod was read, or by the check.
+		await sync(asking: false)
 	}
 
 	/// Every `checkEvery`, with "Sync changes every 30 minutes" on: asks the sources what they have
 	/// now, and syncs the plugged-in iPod if it has changes to sync, theirs or what an earlier sync
-	/// left. Only an iPod that syncs on its own, while nothing else is under way and no sync waits
-	/// for the user.
+	/// left. Only an iPod that syncs on its own, while nothing else is under way.
 	func checkForChanges() async {
-		var due: Bool { settings.syncEvery30Minutes && syncsOnItsOwn && activity == .idle && held == nil }
+		var due: Bool { settings.syncEvery30Minutes && syncsOnItsOwn && activity == .idle }
 		guard due else { return }
 		await ask(nil)
 		relocate()
@@ -543,7 +529,6 @@ public final class Engine {
 	/// `asking`: whether to ask the sources first, unless they were asked a moment ago.
 	private func sync(asking: Bool) async {
 		guard let ipod, activity == .idle, ipod.info.writeBlocker == nil else { return }
-		held = nil
 		failure = nil
 		let asked = asking ? inUse : []
 		var steps: [SyncProgress.Step] = asked.isEmpty ? [] : [.asking]
