@@ -23,9 +23,9 @@ Navidrome for music, Audiobookshelf for audiobooks and podcasts, or folders on y
 ipabs lives in the menu bar. Plug in the iPod and it syncs: what you listened to goes back to your servers, then the iPod gets what your rules pick, and ipabs ejects it.
 
 - **One source for each kind.** Music comes from Navidrome or a folder on your Mac, audiobooks from Audiobookshelf or a folder, podcasts from Audiobookshelf.
-- **Rules, not picking.** All music, or the Navidrome playlists you tick (your starred tracks too). All unfinished books, or only the ones you're in the middle of. The newest 1, 3 or 5 unplayed episodes of each show, or all of them. A book you finish or an episode you play comes off at the next sync.
+- **Rules, not picking.** All music, or the Navidrome playlists you tick (your starred tracks too). All unfinished books, or only the ones you're in the middle of. The newest 1, 3 or 5 unplayed episodes of each show, or all of them. A book you finish, an episode you play, or anything you delete on Navidrome or Audiobookshelf comes off at the next sync.
 - **Converted only when it has to be.** MP3, AAC and Apple Lossless go on as they are. FLAC, WAV, Ogg and Opus are converted, FLAC to Apple Lossless where the iPod plays it. Hi-res audio is resampled and surround is mixed down to stereo. A book in several files becomes one .m4b with chapters.
-- **You decide once for each iPod.** The first time you plug one in, ipabs shows what would go on it and asks whether to sync it whenever it's plugged in. A sync that would take more than 50 tracks off waits for you.
+- **You decide once for each iPod.** The first time you plug one in, ipabs shows what would go on it and asks whether to sync it whenever it's plugged in.
 - **Your iPod stays yours.** ipabs only removes tracks it put there itself. Music another app put on the iPod is recognised and left alone. What ipabs did is recorded on the iPod, so it behaves the same from any computer.
 
 ## Install

@@ -17,6 +17,15 @@ extension SourceName {
 		case .audiobookshelf: "Audiobookshelf"
 		}
 	}
+
+	/// A server lists everything it has whenever it answers, so what it stops listing was
+	/// deleted there. A folder may be on a drive that isn't plugged in.
+	public var isServer: Bool {
+		switch self {
+		case .navidrome, .audiobookshelf: true
+		case .musicFolders, .audiobookFolders: false
+		}
+	}
 }
 
 /// What a file says about its audio.
@@ -142,12 +151,16 @@ public struct Catalog: Sendable {
 	public var books: [Book] = []
 	public var shows: [Show] = []
 	public var playlists: [LibraryPlaylist] = []
+	/// Keys of what the source has but can't deliver right now, such as Audiobookshelf's items
+	/// whose files are missing: none of it is added, and what's on the iPod of it stays.
+	public var missing: Set<String> = []
 
-	public init(tracks: [Track] = [], books: [Book] = [], shows: [Show] = [], playlists: [LibraryPlaylist] = []) {
+	public init(tracks: [Track] = [], books: [Book] = [], shows: [Show] = [], playlists: [LibraryPlaylist] = [], missing: Set<String> = []) {
 		self.tracks = tracks
 		self.books = books
 		self.shows = shows
 		self.playlists = playlists
+		self.missing = missing
 	}
 }
 

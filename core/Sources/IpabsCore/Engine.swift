@@ -43,6 +43,8 @@ public enum Activity: Equatable, Sendable {
 
 public struct SyncProgress: Equatable, Sendable {
 	public enum Step: Equatable, Sendable {
+		/// Asking the sources what they have now, and where they have you.
+		case asking
 		/// Where you are in books and episodes, to Audiobookshelf.
 		case progress
 		/// Plays, to Navidrome.
@@ -55,6 +57,8 @@ public struct SyncProgress: Equatable, Sendable {
 	/// The steps this sync takes, in order.
 	public var steps: [Step]
 	public var step: Step
+	/// The sources it asks first.
+	public var sources: [SourceName] = []
 	/// The stages each item goes through. They run at once, each on its own item.
 	public enum Doing: Hashable, Sendable { case downloading, converting, copying }
 	/// How far an item has got: bytes while it downloads or copies, how much of its length while it converts.
@@ -87,8 +91,6 @@ public struct SyncProgress: Equatable, Sendable {
 /// with them. The menu-bar app shows it and calls in.
 @MainActor @Observable
 public final class Engine {
-	/// An automatic sync that would take more than this many tracks off the iPod waits for the user.
-	public static let holdAbove = 50
 	/// How often the sources are asked again, with "Sync changes every 30 minutes" on.
 	public static let checkEvery: Duration = .seconds(30 * 60)
 
@@ -98,8 +100,6 @@ public final class Engine {
 	public private(set) var activity: Activity = .idle
 	/// Why the iPod couldn't be read, synced or ejected.
 	public private(set) var failure: String?
-	/// An automatic sync waiting for the user, with how many tracks it would take off the iPod.
-	public private(set) var held: Int?
 	/// What a sync would change, by kind: tracks to add or take off, places to move, plays to send.
 	public private(set) var changes: [Kind: Int] = [:]
 	/// How many tracks a sync would take off the iPod.
@@ -153,7 +153,7 @@ public final class Engine {
 		return problems
 	}
 
-	public var needsYou: Bool { ipod?.isNew == true || held != nil || failure != nil }
+	public var needsYou: Bool { ipod?.isNew == true || failure != nil }
 
 	/// Navidrome's playlists, Starred first.
 	public var playlists: [LibraryPlaylist] { listings[.navidrome]?.playlists ?? [] }
@@ -205,7 +205,6 @@ public final class Engine {
 		if ipod != nil || failure != nil {
 			if let ipod { log.write("\(ipod.info.name) is gone") }
 			ipod = nil
-			held = nil
 			failure = nil
 			relocate()
 		}
@@ -271,7 +270,6 @@ public final class Engine {
 		log.write("Leaving \(ipod.info.name) alone until it's unplugged")
 		dismissed = ipod.info.mountpoint
 		self.ipod = nil
-		held = nil
 		failure = nil
 		relocate()
 		await volumesChanged()
@@ -283,7 +281,6 @@ public final class Engine {
 			try await ejectVolume(ipod.info.mountpoint)
 			log.write("Ejected \(ipod.info.name)")
 			self.ipod = nil
-			held = nil
 			failure = nil
 			relocate()
 		} catch {
@@ -300,10 +297,18 @@ public final class Engine {
 		relocate()
 	}
 
+	/// The sources the kinds come from that ipabs can ask, in the kinds' order.
+	private var inUse: [SourceName] {
+		var names: [SourceName] = []
+		for kind in Kind.allCases {
+			if let name = settings.source(for: kind), sources[name] != nil, !names.contains(name) { names.append(name) }
+		}
+		return names
+	}
+
 	/// Asks sources what they have; nil asks every source a kind comes from. Those that answer change the iPod.
 	private func ask(_ only: Set<SourceName>?) async {
-		let names = Set(Kind.allCases.compactMap(settings.source(for:))).filter { only?.contains($0) ?? true }
-		let asked = names.compactMap { name in sources[name].map { (name, $0) } }
+		let asked = inUse.filter { only?.contains($0) ?? true }.compactMap { name in sources[name].map { (name, $0) } }
 		// What went wrong, as the app shows it and in full for the log.
 		await withTaskGroup(of: (SourceName, (shown: String, full: String)?).self) { group in
 			for (name, source) in asked {
@@ -319,6 +324,8 @@ public final class Engine {
 				}
 			}
 			for await (name, error) in group {
+				// A stopped sync cut the asking short: the sources stay as they were last asked.
+				if Task.isCancelled { continue }
 				guard let source = sources[name] else { continue }
 				let catalog = await source.catalog()
 				listings[name] = catalog
@@ -491,24 +498,18 @@ public final class Engine {
 		return ipod.record.autoSync == true && settings.syncWhenPluggedIn && ipod.info.writeBlocker == nil
 	}
 
-	/// Syncs the plugged-in iPod without being asked, unless that would take more than `holdAbove`
-	/// tracks off: then it waits for the user.
+	/// Syncs the plugged-in iPod without being asked.
 	private func syncOnItsOwn(_ why: String) async {
-		if plan.removes.count > Self.holdAbove {
-			held = plan.removes.count
-			log.write("Waiting for you: the sync would take \(plan.removes.count) tracks off")
-		} else {
-			log.write(why)
-			await sync()
-		}
+		log.write(why)
+		// The sources were asked a moment ago: as the iPod was read, or by the check.
+		await sync(asking: false)
 	}
 
 	/// Every `checkEvery`, with "Sync changes every 30 minutes" on: asks the sources what they have
 	/// now, and syncs the plugged-in iPod if it has changes to sync, theirs or what an earlier sync
-	/// left. Only an iPod that syncs on its own, while nothing else is under way and no sync waits
-	/// for the user.
+	/// left. Only an iPod that syncs on its own, while nothing else is under way.
 	func checkForChanges() async {
-		var due: Bool { settings.syncEvery30Minutes && syncsOnItsOwn && activity == .idle && held == nil }
+		var due: Bool { settings.syncEvery30Minutes && syncsOnItsOwn && activity == .idle }
 		guard due else { return }
 		await ask(nil)
 		relocate()
@@ -518,25 +519,27 @@ public final class Engine {
 		await syncOnItsOwn("Checked the sources: \(total) \(total == 1 ? "change" : "changes") to sync")
 	}
 
-	/// Syncs the plugged-in iPod: where you are in books and episodes, and plays, go to their
-	/// sources; then the iPod gets what the rules pick from each kind's source.
+	/// Syncs the plugged-in iPod: the sources are asked what they have now, as their last answer
+	/// may be hours old; where you are in books and episodes, and plays, go to them; then the iPod
+	/// gets what the rules pick from each kind's source.
 	public func sync() async {
+		await sync(asking: true)
+	}
+
+	/// `asking`: whether to ask the sources first, unless they were asked a moment ago.
+	private func sync(asking: Bool) async {
 		guard let ipod, activity == .idle, ipod.info.writeBlocker == nil else { return }
-		held = nil
 		failure = nil
-		let back = Listening.changes(library, presence)
-		let plays = newPlays()
-		var steps: [SyncProgress.Step] = []
-		if back.toSources.contains(where: { $0.item.source == .audiobookshelf }) { steps.append(.progress) }
-		if !plays.plays.isEmpty { steps.append(.plays) }
+		let asked = asking ? inUse : []
+		var steps: [SyncProgress.Step] = asked.isEmpty ? [] : [.asking]
 		steps += [.copying, .writing]
 		if settings.ejectWhenDone { steps.append(.ejecting) }
 		var progress = SyncProgress(steps: steps, step: steps[0])
+		progress.sources = asked
 		progress.stages = Syncer.stages(plan)
 		activity = .syncing(progress)
-		log.write("Syncing \(ipod.info.name): \(back.toSources.count) places and \(plays.plays.count) tracks' plays to send")
 		// A task of its own, so stopping it can cut a download or conversion short.
-		let task = Task { await run(ipod, back: back, plays: plays) }
+		let task = Task { await run(ipod, asking: asked) }
 		running = task
 		await task.value
 		running = nil
@@ -558,10 +561,27 @@ public final class Engine {
 		await running?.value
 	}
 
-	private func run(_ connected: ConnectedIpod, back: (toSources: [Listening.ToSource], agreed: [String: Spot]), plays: (plays: [Plays.New], counted: [String: Int])) async {
+	private func run(_ connected: ConnectedIpod, asking: [SourceName]) async {
 		var ipod = connected
 		let mountpoint = ipod.info.mountpoint
 		var failures: [String] = []
+		if !asking.isEmpty {
+			await ask(Set(asking))
+			relocate()
+			// A source that didn't answer leaves its kinds on the iPod as they are.
+			if !Task.isCancelled { failures += asking.compactMap { sourceErrors[$0] } }
+		}
+		let back = Listening.changes(library, presence)
+		let plays = newPlays()
+		log.write("Syncing \(ipod.info.name): \(back.toSources.count) places and \(plays.plays.count) tracks' plays to send")
+		// What you listened to goes back first, in steps of its own when there's any.
+		var sending: [SyncProgress.Step] = []
+		if back.toSources.contains(where: { $0.item.source == .audiobookshelf }) { sending.append(.progress) }
+		if !plays.plays.isEmpty { sending.append(.plays) }
+		updateProgress {
+			$0.steps.insert(contentsOf: sending, at: $0.steps.firstIndex(of: .copying) ?? 0)
+			if let first = sending.first { $0.step = first }
+		}
 		var record = ipod.record
 		for change in back.toSources {
 			guard !Task.isCancelled else { break }

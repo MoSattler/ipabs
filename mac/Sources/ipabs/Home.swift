@@ -142,7 +142,6 @@ struct ReadyView: View {
 	private var status: (text: String, dot: Color?) {
 		if engine.activity == .reading { return ("Reading…", nil) }
 		if ipod.info.writeBlocker != nil { return ("Can't be synced", Palette.pending) }
-		if let held = engine.held { return ("\(Kind.music.items(held)) to take off · sync to go ahead", Palette.pending) }
 		if engine.failure != nil { return ("Didn't sync", Palette.pending) }
 		let total = engine.changes.values.reduce(0, +)
 		return total == 0 ? ("Up to date", nil) : ("\(total) \(total == 1 ? "change" : "changes") to sync", Palette.pending)
@@ -447,6 +446,7 @@ struct SyncingView: View {
 
 	private func title(_ step: SyncProgress.Step, _ state: State) -> String {
 		switch step {
+		case .asking: "\(state == .done ? "Checked" : "Checking") \(sources)"
 		case .progress: state == .done ? "Progress synced with Audiobookshelf" : "Syncing progress with Audiobookshelf"
 		case .plays: state == .done ? "\(progress.plays) \(progress.plays == 1 ? "play" : "plays") synced with Navidrome" : "Syncing plays with Navidrome"
 		case .copying: state == .done ? "Written to iPod" : "Writing to iPod"
@@ -454,6 +454,17 @@ struct SyncingView: View {
 		case .writing: "Finishing up"
 		case .ejecting: "Ejecting"
 		}
+	}
+
+	/// The sources the sync asks first, as the user knows them: "Navidrome and Audiobookshelf".
+	private var sources: String {
+		var names: [String] = []
+		for source in progress.sources {
+			let name = source.isServer ? source.title : "your folders"
+			if !names.contains(name) { names.append(name) }
+		}
+		guard let last = names.popLast() else { return "" }
+		return names.isEmpty ? last : "\(names.joined(separator: ", ")) and \(last)"
 	}
 
 	/// How far a stage is through the items, with the one it's on counted as far as it has got.
