@@ -498,12 +498,14 @@ struct LayeredBar: View {
 
 /// A switch in a row.
 struct SwitchRow: View {
+	@Environment(\.isEnabled) private var isEnabled
 	let title: String
 	@Binding var isOn: Bool
 
 	var body: some View {
 		Toggle(isOn: $isOn) {
-			Text(title).font(.system(size: 14, weight: .medium)).frame(maxWidth: .infinity, alignment: .leading)
+			Text(title).font(.system(size: 14, weight: .medium)).foregroundStyle(isEnabled ? Palette.ink : Palette.muted)
+				.frame(maxWidth: .infinity, alignment: .leading)
 		}
 		.toggleStyle(.switch)
 		.tint(Palette.accent)

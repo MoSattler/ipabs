@@ -172,5 +172,5 @@ private var musicFromFolders: Settings {
 	settings.musicRule = .playlists
 	settings.musicPlaylists = ["a", "b"]
 	settings.podcastSource = .off
-	#expect(settings.summary == "music: navidrome, playlists (2); audiobooks: not set up; podcasts: off; sync when plugged in: on; eject when done: on")
+	#expect(settings.summary == "music: navidrome, playlists (2); audiobooks: not set up; podcasts: off; sync when plugged in: on; sync changes every 30 minutes: off; eject when done: on")
 }

@@ -23,6 +23,10 @@ struct SettingsScreen: View {
 					Card {
 						SwitchRow(title: "Sync when plugged in", isOn: setting(\.syncWhenPluggedIn))
 						RowDivider()
+						// Only an iPod that syncs when plugged in is checked.
+						SwitchRow(title: "Sync changes every 30 minutes", isOn: setting(\.syncEvery30Minutes))
+							.disabled(!engine.settings.syncWhenPluggedIn)
+						RowDivider()
 						SwitchRow(title: "Eject when done", isOn: setting(\.ejectWhenDone))
 						RowDivider()
 						SwitchRow(title: "Open at login", isOn: Binding(get: { atLogin }, set: { on in
