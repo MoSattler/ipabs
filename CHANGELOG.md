@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.2](https://github.com/MoSattler/ipabs/compare/v0.14.1...v0.14.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* say "Checking sources" rather than naming them ([8a5d151](https://github.com/MoSattler/ipabs/commit/8a5d15169d5ee4d1d41e3d5ddb43dc3b97801b6d))
+
 ## [0.14.1](https://github.com/MoSattler/ipabs/compare/v0.14.0...v0.14.1) (2026-12-02)
 
 
