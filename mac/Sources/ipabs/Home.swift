@@ -447,7 +447,7 @@ struct SyncingView: View {
 
 	private func title(_ step: SyncProgress.Step, _ state: State) -> String {
 		switch step {
-		case .asking: "\(state == .done ? "Checked" : "Checking") \(sources)"
+		case .asking: state == .done ? "Checked sources" : "Checking sources"
 		case .progress: state == .done ? "Progress synced with Audiobookshelf" : "Syncing progress with Audiobookshelf"
 		case .plays: state == .done ? "\(progress.plays) \(progress.plays == 1 ? "play" : "plays") synced with Navidrome" : "Syncing plays with Navidrome"
 		case .copying: state == .done ? "Written to iPod" : "Writing to iPod"
@@ -455,17 +455,6 @@ struct SyncingView: View {
 		case .writing: "Finishing up"
 		case .ejecting: "Ejecting"
 		}
-	}
-
-	/// The sources the sync asks first, as the user knows them: "Navidrome and Audiobookshelf".
-	private var sources: String {
-		var names: [String] = []
-		for source in progress.sources {
-			let name = source.isServer ? source.title : "your folders"
-			if !names.contains(name) { names.append(name) }
-		}
-		guard let last = names.popLast() else { return "" }
-		return names.isEmpty ? last : "\(names.joined(separator: ", ")) and \(last)"
 	}
 
 	/// How far a stage is through the items, with the one it's on counted as far as it has got.

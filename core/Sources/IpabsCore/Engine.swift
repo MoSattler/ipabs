@@ -57,8 +57,6 @@ public struct SyncProgress: Equatable, Sendable {
 	/// The steps this sync takes, in order.
 	public var steps: [Step]
 	public var step: Step
-	/// The sources it asks first.
-	public var sources: [SourceName] = []
 	/// The stages each item goes through. They run at once, each on its own item.
 	public enum Doing: Hashable, Sendable { case downloading, converting, copying }
 	/// How far an item has got: bytes while it downloads or copies, how much of its length while it converts.
@@ -566,7 +564,6 @@ public final class Engine {
 		steps += [.copying, .writing]
 		if settings.ejectWhenDone { steps.append(.ejecting) }
 		var progress = SyncProgress(steps: steps, step: steps[0])
-		progress.sources = asked
 		progress.stages = Syncer.stages(plan)
 		activity = .syncing(progress)
 		// A task of its own, so stopping it can cut a download or conversion short.
