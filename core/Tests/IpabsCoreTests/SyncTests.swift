@@ -25,13 +25,15 @@ private final class MemorySecrets: SecretStore, @unchecked Sendable {
 	let album = root.appendingPathComponent("Music/Artist/Album")
 	try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
 	let ffmpeg = try #require(Shell.find("ffmpeg"))
-	for (title, file) in [("One", "01 One.mp3"), ("Two", "02 Two.flac")] {
+	func make(_ title: String, _ file: String) async throws {
 		_ = try await Shell.run(ffmpeg, [
 			"-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
 			"-metadata", "title=\(title)", "-metadata", "artist=Artist", "-metadata", "album=Album",
 			album.appendingPathComponent(file).path,
 		])
 	}
+	try await make("One", "01 One.mp3")
+	try await make("Two", "02 Two.flac")
 
 	let engine = Engine(
 		paths: AppPaths(data: root.appendingPathComponent("data"), cache: root.appendingPathComponent("cache")),
@@ -61,8 +63,15 @@ private final class MemorySecrets: SecretStore, @unchecked Sendable {
 	#expect(((try? FileManager.default.contentsOfDirectory(atPath: converted)) ?? []).filter { !$0.hasPrefix(".") }.isEmpty)
 	#expect(FileManager.default.fileExists(atPath: album.appendingPathComponent("02 Two.flac").path))
 
+	// A sync asks the sources again first: a song added since the iPod was read goes on too.
+	try await make("Three", "03 Three.mp3")
+	#expect(engine.changes[.music] == 0)
+	await engine.sync()
+	#expect(engine.failure == nil)
+	#expect(Set(try Ipod.read(at: pod).tracks.compactMap(\.title)) == ["One", "Two", "Three"])
+
 	await engine.update { $0.musicSource = .off }
-	#expect(engine.changes[.music] == 2)
+	#expect(engine.changes[.music] == 3)
 	await engine.sync()
 	#expect(engine.failure == nil)
 	#expect(try Ipod.read(at: pod).tracks.isEmpty)
