@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/MoSattler/ipabs/compare/v0.12.0...v0.13.0) (2026-12-02)
+
+
+### Features
+
+* sync changes every 30 minutes while the iPod is plugged in ([cb6ff95](https://github.com/MoSattler/ipabs/commit/cb6ff9527b414165d121a3c1e126330d9e5fe904))
+
 ## [0.12.0](https://github.com/MoSattler/ipabs/compare/v0.11.0...v0.12.0) (2026-12-01)
 
 
