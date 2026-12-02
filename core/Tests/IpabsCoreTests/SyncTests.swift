@@ -134,6 +134,52 @@ private func tone(_ title: String, to file: URL) async throws {
 	#expect(try onIpod() == ["One", "Two"])
 }
 
+/// The panel counts what a sync would change from the sources' last answer, which can be hours old
+/// while the iPod stays plugged in. Opened once that answer is a few minutes old, it asks them again.
+@Test(.enabled(if: Shell.find("ffmpeg") != nil, "needs ffmpeg"))
+@MainActor func openingThePanelAsksTheSourcesAgainOnceTheirAnswerIsOld() async throws {
+	let root = FileManager.default.temporaryDirectory.appendingPathComponent("ipabs-test-\(UUID().uuidString)")
+	defer { try? FileManager.default.removeItem(at: root) }
+	let volumes = root.appendingPathComponent("Volumes")
+	let pod = volumes.appendingPathComponent("TestPod").path
+	try FileManager.default.createDirectory(atPath: pod, withIntermediateDirectories: true)
+	try Ipod.initStandIn(at: pod)
+	let album = root.appendingPathComponent("Music/Artist/Album")
+	try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+	try await tone("One", to: album.appendingPathComponent("1.mp3"))
+
+	let engine = Engine(
+		paths: AppPaths(data: root.appendingPathComponent("data"), cache: root.appendingPathComponent("cache")),
+		secrets: MemorySecrets(),
+		volumes: [volumes.path],
+		eject: { _ in }
+	)
+	await engine.update {
+		$0.musicSource = .folder
+		$0.musicFolders = [root.appendingPathComponent("Music").path]
+		$0.ejectWhenDone = false
+	}
+	await engine.start()
+	await engine.setUpIpod(syncWhenPluggedIn: false)
+	#expect(engine.changes[.music] == 0)
+
+	// The sync asked a moment ago: opened now, the panel shows that answer.
+	try await tone("Two", to: album.appendingPathComponent("2.mp3"))
+	await engine.askAgainIfStale()
+	#expect(engine.changes[.music] == 0)
+
+	// Opened later, it asks again, and shows the new song as a change to sync.
+	await engine.askAgainIfStale(at: .now + Engine.freshFor + .seconds(1))
+	#expect(engine.changes[.music] == 1)
+	#expect(!engine.checking)
+
+	// Not without an iPod.
+	await engine.eject()
+	try await tone("Three", to: album.appendingPathComponent("3.mp3"))
+	await engine.askAgainIfStale(at: .now + Engine.freshFor * 2)
+	#expect(engine.listings[.musicFolders]?.tracks.count == 2)
+}
+
 private func song(_ name: String, in folder: URL) throws -> IpodAddition {
 	let file = folder.appendingPathComponent("\(name).mp3")
 	try Data((0..<20_000).map { _ in UInt8.random(in: 0 ... 255) }).write(to: file)

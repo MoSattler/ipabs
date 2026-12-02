@@ -93,6 +93,8 @@ public struct SyncProgress: Equatable, Sendable {
 public final class Engine {
 	/// How often the sources are asked again, with "Sync changes every 30 minutes" on.
 	public static let checkEvery: Duration = .seconds(30 * 60)
+	/// How old the sources' answer can be when the panel opens before they're asked again.
+	static let freshFor: Duration = .seconds(2 * 60)
 
 	public private(set) var settings: Settings
 	/// The plugged-in iPod, once read.
@@ -119,6 +121,10 @@ public final class Engine {
 	/// The catalogs of the sources that answered: only these change the iPod.
 	private var catalogs: [SourceName: Catalog] = [:]
 	private var sourceErrors: [SourceName: String] = [:]
+	/// When each source last answered, or failed to.
+	@ObservationIgnored private var answered: [SourceName: ContinuousClock.Instant] = [:]
+	/// The sources being asked again as the panel opened.
+	private var check: Task<Void, Never>?
 	@ObservationIgnored private var library = Catalog()
 	@ObservationIgnored private var presence = Presence()
 	@ObservationIgnored private var plan = Plan()
@@ -154,6 +160,9 @@ public final class Engine {
 	}
 
 	public var needsYou: Bool { ipod?.isNew == true || failure != nil }
+
+	/// Whether the sources are being asked again, as the panel opened.
+	public var checking: Bool { check != nil }
 
 	/// Navidrome's playlists, Starred first.
 	public var playlists: [LibraryPlaylist] { listings[.navidrome]?.playlists ?? [] }
@@ -212,6 +221,8 @@ public final class Engine {
 	}
 
 	private func load(_ mountpoint: String) async {
+		// Reading an iPod asks the sources itself.
+		check?.cancel()
 		activity = .reading
 		log.write("Reading the iPod at \(mountpoint)")
 		async let asked: Void = ask(nil)
@@ -297,6 +308,23 @@ public final class Engine {
 		relocate()
 	}
 
+	/// For the panel that just opened, whose counts of what a sync would change come from the
+	/// sources' last answer: asks again those whose answer is more than `freshFor` old. In the
+	/// background, with an iPod plugged in and nothing else under way. A sync or a read that starts
+	/// meanwhile stops it, as they ask the sources themselves.
+	public func askAgainIfStale(at now: ContinuousClock.Instant = .now) async {
+		guard ipod != nil, activity == .idle, check == nil else { return }
+		let stale = inUse.filter { name in answered[name].map { now - $0 > Self.freshFor } ?? true }
+		guard !stale.isEmpty else { return }
+		let task = Task {
+			await ask(Set(stale))
+			if !Task.isCancelled { relocate() }
+		}
+		check = task
+		await task.value
+		check = nil
+	}
+
 	/// The sources the kinds come from that ipabs can ask, in the kinds' order.
 	private var inUse: [SourceName] {
 		var names: [SourceName] = []
@@ -327,6 +355,7 @@ public final class Engine {
 				// A stopped sync cut the asking short: the sources stay as they were last asked.
 				if Task.isCancelled { continue }
 				guard let source = sources[name] else { continue }
+				answered[name] = .now
 				let catalog = await source.catalog()
 				listings[name] = catalog
 				sourceErrors[name] = error?.shown
@@ -529,6 +558,8 @@ public final class Engine {
 	/// `asking`: whether to ask the sources first, unless they were asked a moment ago.
 	private func sync(asking: Bool) async {
 		guard let ipod, activity == .idle, ipod.info.writeBlocker == nil else { return }
+		// It asks the sources itself, or they were asked a moment ago.
+		check?.cancel()
 		failure = nil
 		let asked = asking ? inUse : []
 		var steps: [SyncProgress.Step] = asked.isEmpty ? [] : [.asking]
