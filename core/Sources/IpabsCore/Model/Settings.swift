@@ -49,6 +49,9 @@ public struct Settings: Codable, Equatable, Sendable {
 	public var podcastNewest: Int = 3
 
 	public var syncWhenPluggedIn = true
+	/// While an iPod that syncs when plugged in stays plugged in, asks its sources again every
+	/// 30 minutes and syncs what changed (`Engine.checkForChanges`).
+	public var syncEvery30Minutes = false
 	public var ejectWhenDone = true
 
 	public var navidrome: ServerAccount?
@@ -71,6 +74,7 @@ public struct Settings: Codable, Equatable, Sendable {
 		podcastSource = try? c.decodeIfPresent(PodcastSource.self, forKey: .podcastSource)
 		podcastNewest = (try? c.decodeIfPresent(Int.self, forKey: .podcastNewest)) ?? d.podcastNewest
 		syncWhenPluggedIn = (try? c.decodeIfPresent(Bool.self, forKey: .syncWhenPluggedIn)) ?? d.syncWhenPluggedIn
+		syncEvery30Minutes = (try? c.decodeIfPresent(Bool.self, forKey: .syncEvery30Minutes)) ?? d.syncEvery30Minutes
 		ejectWhenDone = (try? c.decodeIfPresent(Bool.self, forKey: .ejectWhenDone)) ?? d.ejectWhenDone
 		navidrome = try? c.decodeIfPresent(ServerAccount.self, forKey: .navidrome)
 		audiobookshelf = try? c.decodeIfPresent(ServerAccount.self, forKey: .audiobookshelf)
@@ -110,7 +114,7 @@ extension Settings {
 		let podcasts = podcastSource.map { source in
 			source == .off ? "off" : "\(source.rawValue), newest \(podcastNewest == 0 ? "all" : String(podcastNewest))"
 		} ?? "not set up"
-		return "music: \(music); audiobooks: \(books); podcasts: \(podcasts); sync when plugged in: \(syncWhenPluggedIn ? "on" : "off"); eject when done: \(ejectWhenDone ? "on" : "off")"
+		return "music: \(music); audiobooks: \(books); podcasts: \(podcasts); sync when plugged in: \(syncWhenPluggedIn ? "on" : "off"); sync changes every 30 minutes: \(syncEvery30Minutes ? "on" : "off"); eject when done: \(ejectWhenDone ? "on" : "off")"
 	}
 
 	/// Whether the user turned a kind off, as opposed to never setting it up.

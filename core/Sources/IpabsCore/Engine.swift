@@ -89,6 +89,8 @@ public struct SyncProgress: Equatable, Sendable {
 public final class Engine {
 	/// An automatic sync that would take more than this many tracks off the iPod waits for the user.
 	public static let holdAbove = 50
+	/// How often the sources are asked again, with "Sync changes every 30 minutes" on.
+	public static let checkEvery: Duration = .seconds(30 * 60)
 
 	public private(set) var settings: Settings
 	/// The plugged-in iPod, once read.
@@ -182,6 +184,13 @@ public final class Engine {
 			await ask(nil)
 			relocate()
 		}
+		Task { [weak self] in
+			while true {
+				try? await Task.sleep(for: Self.checkEvery)
+				guard let self else { return }
+				await checkForChanges()
+			}
+		}
 	}
 
 	/// Looks for a plugged-in iPod. Call it at start, and whenever a disk mounts or unmounts.
@@ -220,15 +229,7 @@ public final class Engine {
 		await asked
 		activity = .idle
 		relocate()
-		if let ipod, ipod.record.autoSync == true, settings.syncWhenPluggedIn, ipod.info.writeBlocker == nil {
-			if plan.removes.count > Self.holdAbove {
-				held = plan.removes.count
-				log.write("Waiting for you: the sync would take \(plan.removes.count) tracks off")
-			} else {
-				log.write("Syncing it, as it's plugged in")
-				await sync()
-			}
-		}
+		if syncsOnItsOwn { await syncOnItsOwn("Syncing it, as it's plugged in") }
 		await catchUpOnVolumes()
 	}
 
@@ -482,6 +483,39 @@ public final class Engine {
 
 	private var converter: Converter? {
 		tools.ffmpeg.map { Converter(ffmpeg: $0, ffprobe: tools.ffprobe, cacheDir: paths.cache.appendingPathComponent("converted"), audioToolbox: tools.audioToolbox) }
+	}
+
+	/// Whether the plugged-in iPod syncs without being asked: the user said so for it, and in the settings.
+	private var syncsOnItsOwn: Bool {
+		guard let ipod else { return false }
+		return ipod.record.autoSync == true && settings.syncWhenPluggedIn && ipod.info.writeBlocker == nil
+	}
+
+	/// Syncs the plugged-in iPod without being asked, unless that would take more than `holdAbove`
+	/// tracks off: then it waits for the user.
+	private func syncOnItsOwn(_ why: String) async {
+		if plan.removes.count > Self.holdAbove {
+			held = plan.removes.count
+			log.write("Waiting for you: the sync would take \(plan.removes.count) tracks off")
+		} else {
+			log.write(why)
+			await sync()
+		}
+	}
+
+	/// Every `checkEvery`, with "Sync changes every 30 minutes" on: asks the sources what they have
+	/// now, and syncs the plugged-in iPod if it has changes to sync, theirs or what an earlier sync
+	/// left. Only an iPod that syncs on its own, while nothing else is under way and no sync waits
+	/// for the user.
+	func checkForChanges() async {
+		var due: Bool { settings.syncEvery30Minutes && syncsOnItsOwn && activity == .idle && held == nil }
+		guard due else { return }
+		await ask(nil)
+		relocate()
+		let total = changes.values.reduce(0, +)
+		// While the sources answered, the iPod may have gone, or a sync started.
+		guard total > 0, due else { return }
+		await syncOnItsOwn("Checked the sources: \(total) \(total == 1 ? "change" : "changes") to sync")
 	}
 
 	/// Syncs the plugged-in iPod: where you are in books and episodes, and plays, go to their

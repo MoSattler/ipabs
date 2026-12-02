@@ -69,6 +69,62 @@ private final class MemorySecrets: SecretStore, @unchecked Sendable {
 	#expect(DeviceRecord.read(pod).items.isEmpty)
 }
 
+/// A two-second song with tags, for a music folder.
+private func tone(_ title: String, to file: URL) async throws {
+	let ffmpeg = try #require(Shell.find("ffmpeg"))
+	_ = try await Shell.run(ffmpeg, [
+		"-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+		"-metadata", "title=\(title)", "-metadata", "artist=Artist", "-metadata", "album=Album",
+		file.path,
+	])
+}
+
+/// With "Sync changes every 30 minutes" on, each check syncs what a source has new to a plugged-in
+/// iPod. Off, or with "Sync when plugged in" off, a check leaves it for the next sync.
+@Test(.enabled(if: Shell.find("ffmpeg") != nil, "needs ffmpeg"))
+@MainActor func checksSyncWhatChangedWhileTheIpodIsPluggedIn() async throws {
+	let root = FileManager.default.temporaryDirectory.appendingPathComponent("ipabs-test-\(UUID().uuidString)")
+	defer { try? FileManager.default.removeItem(at: root) }
+	let volumes = root.appendingPathComponent("Volumes")
+	let pod = volumes.appendingPathComponent("TestPod").path
+	try FileManager.default.createDirectory(atPath: pod, withIntermediateDirectories: true)
+	try Ipod.initStandIn(at: pod)
+	let album = root.appendingPathComponent("Music/Artist/Album")
+	try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+	try await tone("One", to: album.appendingPathComponent("1.mp3"))
+	func onIpod() throws -> Set<String> { Set(try Ipod.read(at: pod).tracks.compactMap(\.title)) }
+
+	let engine = Engine(
+		paths: AppPaths(data: root.appendingPathComponent("data"), cache: root.appendingPathComponent("cache")),
+		secrets: MemorySecrets(),
+		volumes: [volumes.path],
+		eject: { _ in }
+	)
+	await engine.update {
+		$0.musicSource = .folder
+		$0.musicFolders = [root.appendingPathComponent("Music").path]
+		$0.ejectWhenDone = false
+	}
+	await engine.start()
+	await engine.setUpIpod(syncWhenPluggedIn: true)
+	#expect(try onIpod() == ["One"])
+
+	// Off at first.
+	try await tone("Two", to: album.appendingPathComponent("2.mp3"))
+	await engine.checkForChanges()
+	#expect(try onIpod() == ["One"])
+
+	await engine.update { $0.syncEvery30Minutes = true }
+	await engine.checkForChanges()
+	#expect(engine.failure == nil)
+	#expect(try onIpod() == ["One", "Two"])
+
+	await engine.update { $0.syncWhenPluggedIn = false }
+	try await tone("Three", to: album.appendingPathComponent("3.mp3"))
+	await engine.checkForChanges()
+	#expect(try onIpod() == ["One", "Two"])
+}
+
 private func song(_ name: String, in folder: URL) throws -> IpodAddition {
 	let file = folder.appendingPathComponent("\(name).mp3")
 	try Data((0..<20_000).map { _ in UInt8.random(in: 0 ... 255) }).write(to: file)
