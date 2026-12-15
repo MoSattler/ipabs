@@ -70,6 +70,23 @@ private final class MemorySecrets: SecretStore, @unchecked Sendable {
 	#expect(engine.failure == nil)
 	#expect(Set(try Ipod.read(at: pod).tracks.compactMap(\.title)) == ["One", "Two", "Three"])
 
+	// Plugged in again with a track's flags changed elsewhere: a sync gives it its kind's back.
+	let away = root.appendingPathComponent("Away").path
+	try FileManager.default.moveItem(atPath: pod, toPath: away)
+	await engine.volumesChanged()
+	let one = try #require(try Ipod.read(at: away).tracks.first { $0.title == "One" })
+	do {
+		let session = try IpodSession(at: away)
+		_ = session.update(IpodUpdate(dbid: one.dbid, kind: .podcast))
+		_ = try session.save()
+	}
+	try FileManager.default.moveItem(atPath: away, toPath: pod)
+	await engine.volumesChanged()
+	#expect(engine.changes[.music] == 1)
+	await engine.sync()
+	#expect(engine.failure == nil)
+	#expect(try Ipod.read(at: pod).tracks.first { $0.dbid == one.dbid }?.flags == KindFlags(.music))
+
 	await engine.update { $0.musicSource = .off }
 	#expect(engine.changes[.music] == 3)
 	await engine.sync()
