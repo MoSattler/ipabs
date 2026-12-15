@@ -148,8 +148,10 @@ enum Syncer {
 			}
 		}
 		let updates = plan.updates
+		let fixes = plan.fixes
 		let updated = try await IpodQueue.run {
-			updates.filter { session.update(IpodUpdate(dbid: $0.dbid, bookmarkMs: $0.bookmarkMs, played: $0.played)) }
+			for fix in fixes { _ = session.update(IpodUpdate(dbid: fix.dbid, kind: fix.kind)) }
+			return updates.filter { session.update(IpodUpdate(dbid: $0.dbid, bookmarkMs: $0.bookmarkMs, played: $0.played)) }
 		}
 		for update in updated { record.listening[update.dbid] = update.agreed }
 		// The removed tracks' files are gone: the database stops naming them before anything else happens.

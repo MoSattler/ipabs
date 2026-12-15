@@ -46,6 +46,12 @@ struct Plan {
 		var agreed: Spot
 	}
 
+	/// A track of ipabs's whose flags aren't those of its kind (`KindFlags`), to set right.
+	struct Fix {
+		var dbid: String
+		var kind: Kind
+	}
+
 	/// A playlist to set on the iPod: its tracks already there (by dbid) or copied in this sync (by key).
 	struct PlaylistChange {
 		struct Member {
@@ -61,6 +67,7 @@ struct Plan {
 	var adds: [Add] = []
 	var removes: [Remove] = []
 	var updates: [Update] = []
+	var fixes: [Fix] = []
 	var playlists: [PlaylistChange] = []
 	/// Names of playlists ipabs made that aren't wanted any more.
 	var removePlaylists: [String] = []
@@ -75,10 +82,11 @@ struct Plan {
 		adds.filter { $0.item.kind == kind }.count
 			+ removes.filter { $0.kind == kind }.count
 			+ updates.filter { $0.kind == kind }.count
+			+ fixes.filter { $0.kind == kind }.count
 			+ (kind == .music ? playlists.count + removePlaylists.count : 0)
 	}
 
-	var isEmpty: Bool { adds.isEmpty && removes.isEmpty && updates.isEmpty && playlists.isEmpty && removePlaylists.isEmpty }
+	var isEmpty: Bool { adds.isEmpty && removes.isEmpty && updates.isEmpty && fixes.isEmpty && playlists.isEmpty && removePlaylists.isEmpty }
 }
 
 /// Works out what a sync does, without doing it.
@@ -258,6 +266,12 @@ enum Planner {
 
 		let removing = Set(plan.removes.map(\.dbid))
 		plan.updates = Listening.deviceUpdates(library, presence, removing: removing)
+
+		// ipabs's own tracks carry their kind's flags: one that doesn't gets them in place.
+		for (dbid, key) in presence.managed.sorted(by: { $0.key < $1.key }) where !removing.contains(dbid) {
+			guard let kind = kindOfKey(key), let track = presence.tracks[dbid], track.flags != KindFlags(kind) else { continue }
+			plan.fixes.append(Plan.Fix(dbid: dbid, kind: kind))
+		}
 
 		// Picked playlists, set to the tracks of theirs the iPod will have. Only playlists ipabs
 		// made are changed or removed; one of the user's own with the same name is left alone.

@@ -37,7 +37,6 @@ public struct IpodTrack: Sendable, Hashable {
 	public var title: String?
 	public var artist: String?
 	public var album: String?
-	public var kind: Kind
 	public var durationMs: Int
 	public var size: Int64
 	public var playCount: Int
@@ -48,6 +47,50 @@ public struct IpodTrack: Sendable, Hashable {
 	public var markUnplayed: Int
 	public var podcastURL: String?
 	public var hasArtwork = false
+	public var flags: KindFlags
+
+	/// What the iPod files the track under, from its media type.
+	public var kind: Kind {
+		let media = flags.mediatype
+		return media & ITDB_MEDIATYPE_AUDIOBOOK.rawValue != 0 ? .audiobook
+			: media & ITDB_MEDIATYPE_PODCAST.rawValue != 0 ? .podcast
+			: media & (ITDB_MEDIATYPE_MOVIE.rawValue | ITDB_MEDIATYPE_MUSICVIDEO.rawValue | ITDB_MEDIATYPE_TVSHOW.rawValue) != 0 ? .video
+			: .music
+	}
+}
+
+/// The track fields that make the iPod treat a track as its kind. Episodes and music get what
+/// gtkpod and libgpod's own bindings set; books resume and stay out of shuffle like episodes.
+public struct KindFlags: Sendable, Hashable {
+	public var mediatype: UInt32
+	public var skipWhenShuffling: UInt8
+	public var rememberPlaybackPosition: UInt8
+	/// 1 for a podcast episode, else 0. A show whose episodes lack it is missing from the iPod's Podcasts menu.
+	public var flag4: UInt8
+}
+
+extension KindFlags {
+	public init(_ kind: Kind) {
+		switch kind {
+		case .music:
+			self.init(mediatype: ITDB_MEDIATYPE_AUDIO.rawValue, skipWhenShuffling: 0, rememberPlaybackPosition: 0, flag4: 0)
+		case .audiobook:
+			self.init(mediatype: ITDB_MEDIATYPE_AUDIOBOOK.rawValue, skipWhenShuffling: 1, rememberPlaybackPosition: 1, flag4: 0)
+		case .podcast:
+			self.init(mediatype: ITDB_MEDIATYPE_PODCAST.rawValue, skipWhenShuffling: 1, rememberPlaybackPosition: 1, flag4: 1)
+		}
+	}
+
+	init(of track: Itdb_Track) {
+		self.init(mediatype: track.mediatype, skipWhenShuffling: track.skip_when_shuffling, rememberPlaybackPosition: track.remember_playback_position, flag4: track.flag4)
+	}
+
+	func set(on track: UnsafeMutablePointer<Itdb_Track>) {
+		track.pointee.mediatype = mediatype
+		track.pointee.skip_when_shuffling = skipWhenShuffling
+		track.pointee.remember_playback_position = rememberPlaybackPosition
+		track.pointee.flag4 = flag4
+	}
 }
 
 public struct IpodPlaylist: Sendable {
@@ -97,6 +140,8 @@ public struct IpodUpdate: Sendable {
 	public var dbid: String
 	public var bookmarkMs: Int?
 	public var played: Bool?
+	/// Sets the track's flags to those of this kind.
+	public var kind: Kind?
 }
 
 /// A playlist set to exactly these tracks, in order: ones on the iPod already by dbid,
@@ -452,18 +497,11 @@ public enum Ipod {
 
 	fileprivate static func trackInfo(_ track: UnsafeMutablePointer<Itdb_Track>) -> IpodTrack {
 		let t = track.pointee
-		let media = t.mediatype
-		let kind: IpodTrack.Kind =
-			media & ITDB_MEDIATYPE_AUDIOBOOK.rawValue != 0 ? .audiobook
-			: media & ITDB_MEDIATYPE_PODCAST.rawValue != 0 ? .podcast
-			: media & (ITDB_MEDIATYPE_MOVIE.rawValue | ITDB_MEDIATYPE_MUSICVIDEO.rawValue | ITDB_MEDIATYPE_TVSHOW.rawValue) != 0 ? .video
-			: .music
 		return IpodTrack(
 			dbid: dbidString(t.dbid),
 			title: string(t.title),
 			artist: string(t.artist),
 			album: string(t.album),
-			kind: kind,
 			durationMs: Int(t.tracklen),
 			size: Int64(t.size),
 			playCount: Int(t.playcount),
@@ -471,7 +509,8 @@ public enum Ipod {
 			bookmarkMs: Int(t.bookmark_time),
 			markUnplayed: Int(t.mark_unplayed),
 			podcastURL: string(t.podcasturl),
-			hasArtwork: itdb_track_has_thumbnails(track) != 0
+			hasArtwork: itdb_track_has_thumbnails(track) != 0,
+			flags: KindFlags(of: t)
 		)
 	}
 
@@ -501,21 +540,11 @@ public enum Ipod {
 		track.pointee.time_released = time_t(a.releasedAt)
 		track.pointee.visible = 1
 
-		switch a.kind {
-		case .audiobook:
-			// What makes a book resume where you stopped, and stay out of shuffle.
-			track.pointee.mediatype = ITDB_MEDIATYPE_AUDIOBOOK.rawValue
-			track.pointee.remember_playback_position = 1
-			track.pointee.skip_when_shuffling = 1
-		case .podcast:
-			track.pointee.mediatype = ITDB_MEDIATYPE_PODCAST.rawValue
-			track.pointee.remember_playback_position = 1
-			track.pointee.skip_when_shuffling = 1
+		KindFlags(a.kind).set(on: track)
+		if a.kind == .podcast {
 			track.pointee.mark_unplayed = a.played ? 0x01 : 0x02
 			track.pointee.podcasturl = dup(a.podcastURL)
 			track.pointee.podcastrss = dup(a.podcastRSS)
-		case .music:
-			track.pointee.mediatype = ITDB_MEDIATYPE_AUDIO.rawValue
 		}
 
 		if !a.chapters.isEmpty {
@@ -658,9 +687,11 @@ public final class IpodSession: @unchecked Sendable {
 		return nil
 	}
 
-	/// Moves where you are in a track, or marks an episode played. False when the track is gone.
+	/// Moves where you are in a track, marks an episode played, or sets a track's kind flags.
+	/// False when the track is gone.
 	public func update(_ update: IpodUpdate) -> Bool {
 		guard let track = Ipod.track(db, update.dbid) else { return false }
+		if let kind = update.kind { KindFlags(kind).set(on: track) }
 		if let bookmark = update.bookmarkMs { track.pointee.bookmark_time = UInt32(clamping: bookmark) }
 		if let played = update.played {
 			track.pointee.mark_unplayed = played ? 0x01 : 0x02

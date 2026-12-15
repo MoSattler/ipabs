@@ -668,7 +668,7 @@ public final class Engine {
 				$0.step = .copying
 				$0.stages = stages
 			}
-			log.write("Plan: \(plan.adds.count) to add, \(plan.removes.count) to take off, \(plan.updates.count) places to move, \(plan.playlists.count + plan.removePlaylists.count) playlists to change")
+			log.write("Plan: \(plan.adds.count) to add, \(plan.removes.count) to take off, \(plan.updates.count) places to move, \(plan.fixes.count) flags to fix, \(plan.playlists.count + plan.removePlaylists.count) playlists to change")
 			for skipped in plan.skipped { log.write("Skipped: \(skipped)") }
 			do {
 				outcome = try await Syncer.run(plan, Syncer.Context(

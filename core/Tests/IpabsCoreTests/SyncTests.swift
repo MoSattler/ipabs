@@ -70,6 +70,23 @@ private final class MemorySecrets: SecretStore, @unchecked Sendable {
 	#expect(engine.failure == nil)
 	#expect(Set(try Ipod.read(at: pod).tracks.compactMap(\.title)) == ["One", "Two", "Three"])
 
+	// Plugged in again with a track's flags changed elsewhere: a sync gives it its kind's back.
+	let away = root.appendingPathComponent("Away").path
+	try FileManager.default.moveItem(atPath: pod, toPath: away)
+	await engine.volumesChanged()
+	let one = try #require(try Ipod.read(at: away).tracks.first { $0.title == "One" })
+	do {
+		let session = try IpodSession(at: away)
+		_ = session.update(IpodUpdate(dbid: one.dbid, kind: .podcast))
+		_ = try session.save()
+	}
+	try FileManager.default.moveItem(atPath: away, toPath: pod)
+	await engine.volumesChanged()
+	#expect(engine.changes[.music] == 1)
+	await engine.sync()
+	#expect(engine.failure == nil)
+	#expect(try Ipod.read(at: pod).tracks.first { $0.dbid == one.dbid }?.flags == KindFlags(.music))
+
 	await engine.update { $0.musicSource = .off }
 	#expect(engine.changes[.music] == 3)
 	await engine.sync()
@@ -372,6 +389,37 @@ func aConversionSaysHowFarItIs() async throws {
 	#expect(!seconds.isEmpty)
 	#expect(seconds == seconds.sorted())
 	#expect((seconds.last ?? 0) > 110)
+}
+
+/// An episode is copied with the podcast flags, and a track without its kind's flags gets them in place.
+@Test func tracksCarryTheirKindsFlags() throws {
+	let root = FileManager.default.temporaryDirectory.appendingPathComponent("ipabs-test-\(UUID().uuidString)")
+	defer { try? FileManager.default.removeItem(at: root) }
+	let pod = root.appendingPathComponent("pod").path
+	try FileManager.default.createDirectory(atPath: pod, withIntermediateDirectories: true)
+	try Ipod.initStandIn(at: pod)
+	var episode = try song("Episode", in: root)
+	episode.kind = .podcast
+	let unflagged = try song("Unflagged", in: root)
+	do {
+		let session = try IpodSession(at: pod)
+		_ = session.add(episode, keepingFree: 0)
+		_ = session.add(unflagged, keepingFree: 0)
+		_ = try session.save()
+	}
+	var tracks = try Ipod.read(at: pod).tracks
+	#expect(tracks.first { $0.title == "Episode" }?.flags == KindFlags(.podcast))
+	let fixed = try #require(tracks.first { $0.title == "Unflagged" })
+	#expect(fixed.flags == KindFlags(.music))
+
+	do {
+		let session = try IpodSession(at: pod)
+		#expect(session.update(IpodUpdate(dbid: fixed.dbid, kind: .podcast)))
+		_ = try session.save()
+	}
+	tracks = try Ipod.read(at: pod).tracks
+	#expect(tracks.count == 2)
+	#expect(tracks.first { $0.dbid == fixed.dbid }?.flags == KindFlags(.podcast))
 }
 
 /// Copying onto the iPod says how many bytes are across, a block at a time, up to the whole file.
