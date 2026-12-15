@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.14.3](https://github.com/MoSattler/ipabs/compare/v0.14.2...v0.14.3) (2026-12-15)
+
+
+### Bug Fixes
+
+* list every podcast show in the iPod's Podcasts menu ([8833475](https://github.com/MoSattler/ipabs/commit/88334757e6a6cbda1f5667d8d3752ff3620ade43))
+* list every podcast show in the iPod's Podcasts menu ([3598aaa](https://github.com/MoSattler/ipabs/commit/3598aaa1b94997e2544bfd02cb647778fe820f77))
+
 ## [0.14.2](https://github.com/MoSattler/ipabs/compare/v0.14.1...v0.14.2) (2026-12-02)
 
 
