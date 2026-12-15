@@ -21,10 +21,10 @@ private func book(_ id: String, spot: Spot?) -> Book {
 	)
 }
 
-private func onIpod(_ dbid: String, kind: IpodTrack.Kind = .music, title: String? = nil, durationMs: Int = 200_000, playCount: Int = 0, bookmarkMs: Int = 0) -> IpodTrack {
+private func onIpod(_ dbid: String, kind: Kind = .music, title: String? = nil, durationMs: Int = 200_000, playCount: Int = 0, bookmarkMs: Int = 0) -> IpodTrack {
 	IpodTrack(
-		dbid: dbid, title: title, artist: "Artist", album: "Album", kind: kind, durationMs: durationMs, size: 5_000_000,
-		playCount: playCount, lastPlayed: 0, bookmarkMs: bookmarkMs, markUnplayed: 0, podcastURL: nil
+		dbid: dbid, title: title, artist: "Artist", album: "Album", kind: IpodTrack.Kind(rawValue: kind.rawValue)!, durationMs: durationMs, size: 5_000_000,
+		playCount: playCount, lastPlayed: 0, bookmarkMs: bookmarkMs, markUnplayed: 0, podcastURL: nil, flags: KindFlags(kind)
 	)
 }
 
@@ -103,6 +103,29 @@ private var musicFromFolders: Settings {
 	#expect(held.removes.isEmpty)
 	let switched = plan(Catalog(), settings, ready: [.navidrome], tracks: tracks, record: record(["1": "track:a"]))
 	#expect(switched.removes.map(\.dbid) == ["1"])
+}
+
+/// An episode ipabs copied without the podcast flag gets it, in place; one that's right, one
+/// coming off and another app's track are left alone.
+@Test func ipabsTracksGetTheirKindsFlags() {
+	var unflagged = onIpod("1", kind: .podcast)
+	unflagged.flags.flag4 = 0
+	var theirs = onIpod("9", kind: .podcast)
+	theirs.flags.flag4 = 0
+	var leaving = onIpod("3")
+	leaving.flags.flag4 = 1
+	var settings = Settings()
+	settings.podcastSource = .audiobookshelf
+	settings.musicSource = .off
+	let plan = plan(
+		Catalog(), settings, ready: [], tracks: [unflagged, onIpod("2", kind: .podcast), leaving, theirs],
+		record: record(["1": "episode:abs-1", "2": "episode:abs-2", "3": "track:a"])
+	)
+	#expect(plan.removes.map(\.dbid) == ["3"])
+	#expect(plan.fixes.map(\.dbid) == ["1"])
+	#expect(plan.fixes.first?.kind == .podcast)
+	#expect(plan.count(.podcast) == 1)
+	#expect(!plan.isEmpty)
 }
 
 @Test func tracksFromSourcesIpabsDoesntKnowStay() {

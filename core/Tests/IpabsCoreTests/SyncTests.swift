@@ -374,6 +374,37 @@ func aConversionSaysHowFarItIs() async throws {
 	#expect((seconds.last ?? 0) > 110)
 }
 
+/// An episode is copied with the podcast flags, and a track without its kind's flags gets them in place.
+@Test func tracksCarryTheirKindsFlags() throws {
+	let root = FileManager.default.temporaryDirectory.appendingPathComponent("ipabs-test-\(UUID().uuidString)")
+	defer { try? FileManager.default.removeItem(at: root) }
+	let pod = root.appendingPathComponent("pod").path
+	try FileManager.default.createDirectory(atPath: pod, withIntermediateDirectories: true)
+	try Ipod.initStandIn(at: pod)
+	var episode = try song("Episode", in: root)
+	episode.kind = .podcast
+	let unflagged = try song("Unflagged", in: root)
+	do {
+		let session = try IpodSession(at: pod)
+		_ = session.add(episode, keepingFree: 0)
+		_ = session.add(unflagged, keepingFree: 0)
+		_ = try session.save()
+	}
+	var tracks = try Ipod.read(at: pod).tracks
+	#expect(tracks.first { $0.title == "Episode" }?.flags == KindFlags(.podcast))
+	let fixed = try #require(tracks.first { $0.title == "Unflagged" })
+	#expect(fixed.flags == KindFlags(.music))
+
+	do {
+		let session = try IpodSession(at: pod)
+		#expect(session.update(IpodUpdate(dbid: fixed.dbid, kind: .podcast)))
+		_ = try session.save()
+	}
+	tracks = try Ipod.read(at: pod).tracks
+	#expect(tracks.count == 2)
+	#expect(tracks.first { $0.dbid == fixed.dbid }?.flags == KindFlags(.podcast))
+}
+
 /// Copying onto the iPod says how many bytes are across, a block at a time, up to the whole file.
 @Test func copyingOntoTheIpodSaysHowFarItIs() throws {
 	let root = FileManager.default.temporaryDirectory.appendingPathComponent("ipabs-test-\(UUID().uuidString)")
