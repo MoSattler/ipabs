@@ -23,7 +23,7 @@ private func book(_ id: String, spot: Spot?) -> Book {
 
 private func onIpod(_ dbid: String, kind: Kind = .music, title: String? = nil, durationMs: Int = 200_000, playCount: Int = 0, bookmarkMs: Int = 0) -> IpodTrack {
 	IpodTrack(
-		dbid: dbid, title: title, artist: "Artist", album: "Album", kind: IpodTrack.Kind(rawValue: kind.rawValue)!, durationMs: durationMs, size: 5_000_000,
+		dbid: dbid, title: title, artist: "Artist", album: "Album", durationMs: durationMs, size: 5_000_000,
 		playCount: playCount, lastPlayed: 0, bookmarkMs: bookmarkMs, markUnplayed: 0, podcastURL: nil, flags: KindFlags(kind)
 	)
 }

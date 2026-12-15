@@ -37,7 +37,6 @@ public struct IpodTrack: Sendable, Hashable {
 	public var title: String?
 	public var artist: String?
 	public var album: String?
-	public var kind: Kind
 	public var durationMs: Int
 	public var size: Int64
 	public var playCount: Int
@@ -49,6 +48,15 @@ public struct IpodTrack: Sendable, Hashable {
 	public var podcastURL: String?
 	public var hasArtwork = false
 	public var flags: KindFlags
+
+	/// What the iPod files the track under, from its media type.
+	public var kind: Kind {
+		let media = flags.mediatype
+		return media & ITDB_MEDIATYPE_AUDIOBOOK.rawValue != 0 ? .audiobook
+			: media & ITDB_MEDIATYPE_PODCAST.rawValue != 0 ? .podcast
+			: media & (ITDB_MEDIATYPE_MOVIE.rawValue | ITDB_MEDIATYPE_MUSICVIDEO.rawValue | ITDB_MEDIATYPE_TVSHOW.rawValue) != 0 ? .video
+			: .music
+	}
 }
 
 /// The track fields that make the iPod treat a track as its kind, set as gtkpod and libgpod's
@@ -490,18 +498,11 @@ public enum Ipod {
 
 	fileprivate static func trackInfo(_ track: UnsafeMutablePointer<Itdb_Track>) -> IpodTrack {
 		let t = track.pointee
-		let media = t.mediatype
-		let kind: IpodTrack.Kind =
-			media & ITDB_MEDIATYPE_AUDIOBOOK.rawValue != 0 ? .audiobook
-			: media & ITDB_MEDIATYPE_PODCAST.rawValue != 0 ? .podcast
-			: media & (ITDB_MEDIATYPE_MOVIE.rawValue | ITDB_MEDIATYPE_MUSICVIDEO.rawValue | ITDB_MEDIATYPE_TVSHOW.rawValue) != 0 ? .video
-			: .music
 		return IpodTrack(
 			dbid: dbidString(t.dbid),
 			title: string(t.title),
 			artist: string(t.artist),
 			album: string(t.album),
-			kind: kind,
 			durationMs: Int(t.tracklen),
 			size: Int64(t.size),
 			playCount: Int(t.playcount),
