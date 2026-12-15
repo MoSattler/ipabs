@@ -59,9 +59,8 @@ public struct IpodTrack: Sendable, Hashable {
 	}
 }
 
-/// The track fields that make the iPod treat a track as its kind, set as gtkpod and libgpod's
-/// own bindings set them: books and episodes resume where you stopped and stay out of shuffle,
-/// and episodes are listed under their show in Podcasts.
+/// The track fields that make the iPod treat a track as its kind. Episodes and music get what
+/// gtkpod and libgpod's own bindings set; books resume and stay out of shuffle like episodes.
 public struct KindFlags: Sendable, Hashable {
 	public var mediatype: UInt32
 	public var skipWhenShuffling: UInt8
